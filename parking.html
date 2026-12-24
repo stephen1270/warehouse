@@ -164,6 +164,7 @@
 
   /* Footer from common.js sits below the full-height map. */
   .wh-foot{margin-top:0;}
+.pk-base{filter:grayscale(1) brightness(1.08) contrast(.85);opacity:.75}
 </style>
 </head>
 <body>
@@ -502,9 +503,10 @@
   const map = L.map('map', { zoomControl:false, preferCanvas:true })
     .setView(saved ? [saved.lat, saved.lng] : [HOME.lat, HOME.lng], saved ? saved.z : HOME.z);
   L.control.zoom({ position:'topleft' }).addTo(map);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-    maxZoom: 20, subdomains:'abcd',
-    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  // OpenStreetMap's own tiles need no key (CARTO's now do). Faded with CSS so the curbs stand out.
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, className:'pk-base',
+    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
   const renderer = L.canvas({ tolerance: 10, padding: 0.3 });
   const carLayer = L.layerGroup().addTo(map);
@@ -609,17 +611,24 @@
   map.on('zoomend', () => { const c = ctx(); for(const [id, layer] of state.layers) layer.setStyle(styleFor(state.segs.get(id), c)); });
 
   // ---------- banners: offline / stale data ----------
-  let staleText = '';
+  // Banner priority: can't reach the data > a short notice > stale data.
+  let staleText = '', offlineText = '', noticeText = '';
   function setOffline(off, cachedAt){
     state.offline = off;
-    renderBanner(off ? `Can't reach the parking data right now.${cachedAt ? ` Showing blocks saved ${ago(cachedAt)}.` : ''}` : null);
+    offlineText = off ? `Can't reach the parking data right now.${cachedAt ? ` Showing blocks saved ${ago(cachedAt)}.` : ''}` : '';
+    renderBanner();
   }
-  function renderBanner(offText){
+  // A message that clears itself after a few seconds.
+  function notice(text, ms){
+    noticeText = text || ''; renderBanner();
+    clearTimeout(notice.t); notice.t = setTimeout(() => { noticeText = ''; renderBanner(); }, ms || 8000);
+  }
+  function renderBanner(){
     const b = el('pkBanner');
-    const text = offText || staleText;
-    b.textContent = text || '';
+    const text = offlineText || noticeText || staleText;
+    b.textContent = text;
     b.classList.toggle('show', !!text);
-    b.classList.toggle('off', !!offText);
+    b.classList.toggle('off', !!(offlineText || noticeText));
   }
   function ago(t){
     const s = (Date.now() - new Date(t).getTime()) / 1000;
@@ -638,7 +647,7 @@
       if(imp > 36 * 3600e3) notes.push(`Sign data was last updated ${h.last_import_ok ? ago(h.last_import_ok) : 'a while ago'}`);
       if(sus > 12 * 3600e3) notes.push(`Holiday and snow-day suspensions were last checked ${h.last_suspension_sync ? ago(h.last_suspension_sync) : 'a while ago'}`);
       staleText = notes.length ? notes.join('. ') + '. Check the posted signs.' : '';
-      if(!state.offline) renderBanner(null);
+      renderBanner();
       el('pkHealthRow').innerHTML = `Signs updated ${h.last_import_ok ? esc(ago(h.last_import_ok)) : 'unknown'}.<br>Suspensions checked ${h.last_suspension_sync ? esc(ago(h.last_suspension_sync)) : 'unknown'}.<br><span class="fine">${(h.segments || 0).toLocaleString()} block faces in the parking data.</span>`;
     }catch(e){
       el('pkHealthRow').textContent = "Couldn't check how fresh the data is.";
@@ -845,15 +854,14 @@
 
   // ---------- where am I ----------
   el('pkLocate').addEventListener('click', () => {
-    if(!navigator.geolocation){ renderBanner("This browser can't share your location."); return; }
+    if(!navigator.geolocation){ notice("This browser can't share your location."); return; }
     navigator.geolocation.getCurrentPosition(p => {
       const ll = [p.coords.latitude, p.coords.longitude];
       meLayer.clearLayers();
       L.marker(ll, { icon: L.divIcon({ className:'', html:'<div class="pk-me"></div>', iconSize:[16,16], iconAnchor:[8,8] }), interactive:false }).addTo(meLayer);
       map.setView(ll, Math.max(map.getZoom(), 17));
     }, err => {
-      renderBanner(err.code === 1 ? 'Location is off for this site. Turn it on in Settings > Safari > Location (or your browser settings).' : "Couldn't find your location.");
-      setTimeout(() => renderBanner(null), 6000);
+      notice(err.code === 1 ? 'Location is off for this site. Turn it on in Settings > Safari > Location (or your browser settings).' : "Couldn't find your location.", 6000);
     }, { enableHighAccuracy:true, timeout:10000, maximumAge:30000 });
   });
 
