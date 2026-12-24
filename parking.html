@@ -175,6 +175,9 @@
     box-shadow:0 10px 30px -14px rgba(29,26,22,.55);}
   .pk-parked small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
   .pk-parked b{display:block;font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .pk-park .pk-bell{padding:0 12px;}
+  .pk-park .pk-bell svg{width:17px;height:17px;}
+  .pk-park .pk-bell.on{background:var(--ink);color:var(--paper);}
   .pk-legend i.dot{border-top-style:dotted;}
   /* Footer from common.js sits below the full-height map. */
   .wh-foot{margin-top:0;}
@@ -483,7 +486,9 @@
   const CELL_W = 0.01, CELL_H = 0.0075;        // ~840 m squares
   const CELL_TTL = 12 * 3600e3;                 // refetch a block's signs after 12 hours
   const HOME = { lat:40.6895, lng:-73.9740, z:16 }; // Fort Greene
-  const LS = { view:'pk:view', mode:'pk:mode', cb:'pk:cb', car:'pk:car.v2', ignored:'pk:ignoredCleaningBlocks.v1' };
+  const LS = { view:'pk:view', mode:'pk:mode', cb:'pk:cb', car:'pk:car.v2', ignored:'pk:ignoredCleaningBlocks.v1',
+    alerts:'pk:alerts.v1', alertToken:'pk:alertToken.v1' };
+  const ALERT_LEAD_MIN = 1440;  // push alert 24 hours before the next move (the app's "24 hours" lead time)
   const MAX_LOAD_SPAN = 0.03;   // Config.maxLoadSpan: wider views (degrees of latitude) don't load curbs
 
   const el = id => document.getElementById(id);
@@ -892,7 +897,9 @@
     if(!seg) msg = "Saved. Couldn't match a block face, so no reminder.";
     else if(move) msg = `Saved. Move by ${fmtMoment(move.at)}${move.reason ? ` (${move.reason})` : ''}.`;
     else msg = 'Saved. No restrictions here in the next week.';
-    toast(msg, 4000);
+    if(seg && !alertsOn() && alertSupport() !== 'unsupported') msg += ' Tap the bell for an alert 24 hours ahead.';
+    toast(msg, 5000);
+    syncAlert();
   }
   // Recompute the move time with fresh rules and suspensions (ParkedCarStore.refresh).
   function refreshCar(){
@@ -903,10 +910,105 @@
     if(!seg) return;
     const move = moveFor(seg);
     state.car.nextCleaning = move ? move.at : null; state.car.nextReason = move ? move.reason : null;
-    if(state.segs.has(seg.id)) state.car.segmentID = seg.id;
+    if(state.segs.has(seg.id)){
+      state.car.segmentID = seg.id;
+      state.car.seg = { id:seg.id, on_street:seg.on_street, from_street:seg.from_street, to_street:seg.to_street, side:seg.side, borough:seg.borough, rules:seg.rules, asp_rules:seg.asp_rules };
+    }
     lsSet(LS.car, state.car);
+    if(alertsOn() && alertSignature() !== lastAlertSig) syncAlertSoon();
   }
-  function clearCar(){ state.car = null; try{ localStorage.removeItem(LS.car); }catch(e){} drawCar(); }
+  function clearCar(){ state.car = null; try{ localStorage.removeItem(LS.car); }catch(e){} drawCar(); syncAlert(); }
+
+  // ---------- push alerts (the app's local reminders; here Supabase sends them) ----------
+  // The car is saved on the server under a random token kept on this device; the
+  // send-reminders function rechecks rules and suspensions every 5 minutes and pushes
+  // "<reason> in 24 hours". iPhones only allow this from the Home Screen icon (iOS 16.4+).
+  var isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  function alertSupport(){
+    if(!('serviceWorker' in navigator) || !('Notification' in window) || !('PushManager' in window))
+      return isIOS && !standalone ? 'homescreen' : 'unsupported';
+    if(Notification.permission === 'denied') return 'denied';
+    return 'ok';
+  }
+  function alertsOn(){ return !!lsGet(LS.alerts, false) && alertSupport() === 'ok' && Notification.permission === 'granted'; }
+  function alertToken(){
+    let t = lsGet(LS.alertToken, null);
+    if(!t){
+      t = crypto.randomUUID ? crypto.randomUUID()
+        : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
+      lsSet(LS.alertToken, t);
+    }
+    return t;
+  }
+  function b64uBytes(s){
+    s = s.replace(/-/g, '+').replace(/_/g, '/'); while(s.length % 4) s += '=';
+    const bin = atob(s), out = new Uint8Array(bin.length); for(let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out;
+  }
+  async function pushSubscription(create){
+    const reg = await navigator.serviceWorker.register('parking-sw.js');
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if(!create) return sub;
+    const key = await rpc('push_vapid_public');
+    if(!key) throw new Error('Alerts are not set up on the server yet.');
+    const want = b64uBytes(key);
+    if(sub && sub.options && sub.options.applicationServerKey){
+      const have = new Uint8Array(sub.options.applicationServerKey);
+      if(have.length !== want.length || have.some((b, i) => b !== want[i])){ await sub.unsubscribe(); sub = null; }
+    }
+    return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+  }
+  function alertSignature(){
+    const c = state.car;
+    return c ? JSON.stringify([c.segmentKey, c.nextCleaning, c.nextReason, c.segmentKey && state.ignored.has(c.segmentKey)]) : '';
+  }
+  var lastAlertSig = null, alertTimer = null;
+  function syncAlertSoon(){ clearTimeout(alertTimer); alertTimer = setTimeout(syncAlert, 1500); }
+  // Saves the parked car (or its removal) on the server. Quiet: a failure only logs.
+  async function syncAlert(opts){
+    const token = lsGet(LS.alertToken, null);
+    try{
+      if(!state.car || !alertsOn()){
+        if(token) await rpc('reminder_clear', { p_token: token });
+        lastAlertSig = null;
+        return true;
+      }
+      const sub = await pushSubscription(true);
+      const c = state.car, s = c.seg;
+      await rpc('reminder_set', {
+        p_token: alertToken(), p_sub: sub.toJSON(), p_segment_key: c.segmentKey, p_segment_id: c.segmentID,
+        p_label: c.segmentLabel, p_seg: s ? { rules: s.rules || [], asp_rules: s.asp_rules || [] } : null,
+        p_ignore_cleaning: !!(c.segmentKey && state.ignored.has(c.segmentKey)),
+        p_next_move: c.nextCleaning, p_reason: c.nextReason, p_lead_minutes: ALERT_LEAD_MIN,
+      });
+      lastAlertSig = alertSignature();
+      return true;
+    }catch(e){ console.warn('NYC ASP: alert sync failed', e); if(opts && opts.create) throw e; return false; }
+  }
+  async function toggleAlerts(){
+    const sup = alertSupport();
+    if(sup === 'homescreen') return toast('To get alerts, add NYC ASP to your Home Screen (Share, then Add to Home Screen) and open it from there.', 7000);
+    if(sup === 'unsupported') return toast("This browser can't show alerts.", 5000);
+    if(sup === 'denied') return toast('Notifications are off for NYC ASP. Turn them on in Settings, Notifications, NYC ASP.', 7000);
+    if(alertsOn()){
+      lsSet(LS.alerts, false); renderParkBar();
+      await syncAlert();
+      return toast('Alerts off.', 3000);
+    }
+    // Ask first, straight from the tap: iPhones only show the prompt for a direct tap.
+    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    if(perm !== 'granted') return toast(perm === 'denied' ? 'Notifications are off. You can turn them on in Settings, Notifications, NYC ASP.' : 'Alerts stay off.', 6000);
+    lsSet(LS.alerts, true); renderParkBar();
+    try{
+      await syncAlert({ create: true });
+      if(state.car) await rpc('reminder_test', { p_token: alertToken() });
+      toast(state.car ? 'Alerts on. A test alert should arrive within a minute or two.' : 'Alerts on. Park to get one 24 hours before you have to move.', 6000);
+    }catch(e){
+      lsSet(LS.alerts, false); renderParkBar();
+      toast(`Couldn't turn on alerts: ${e.message || e}`, 7000);
+    }
+  }
   function drawCar(){
     carLayer.clearLayers();
     el('pkCarBtn').classList.toggle('show', !!state.car);
@@ -923,11 +1025,14 @@
       el('pkParkHere').addEventListener('click', parkAtCurrentLocation);
       return;
     }
-    const top = state.car.nextReason ? `Parked · next: ${state.car.nextReason}` : 'Parked';
+    const on = alertsOn();
+    const top = (state.car.nextReason ? `Parked · next: ${state.car.nextReason}` : 'Parked') + (on && state.car.nextCleaning ? ' · alert set' : '');
     const main = state.car.nextCleaning ? `Move by ${fmtMoment(state.car.nextCleaning)}` : 'Nothing scheduled this week';
     bar.innerHTML = `<button type="button" class="pk-parked" id="pkParkedInfo"><small>${esc(top)}</small><b>${esc(main)}</b></button>
       <a class="btn ghost" id="pkWalk" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${state.car.lat},${state.car.lng}&dirflg=w" aria-label="Walk to my car">Walk</a>
+      <button class="btn ghost pk-bell${on ? ' on' : ''}" type="button" id="pkAlertBtn" aria-pressed="${on}" aria-label="${on ? 'Alerts on: tap to turn off' : 'Get an alert 24 hours before you have to move'}"><svg viewBox="0 0 24 24" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></button>
       <button class="btn ghost" type="button" id="pkClearCar" aria-label="Clear parked car">Clear</button>`;
+    el('pkAlertBtn').addEventListener('click', toggleAlerts);
     el('pkParkedInfo').addEventListener('click', showCar);
     el('pkClearCar').addEventListener('click', clearCar);
   }
@@ -1044,6 +1149,7 @@
   // ---------- start ----------
   renderLegend(); renderIgnoredRow(); drawCar();
   loadSuspensions(); loadHealth(); loadView();
+  if(state.car && alertsOn()) syncAlert();
   // Search handed over from the Warehouse home page ("parking near 120 DeKalb Ave").
   const q = new URLSearchParams(location.search).get('q');
   if(q){ input.value = q.replace(/^(near|around|at)\s+/i, ''); runSearch(input.value, true); }
@@ -1052,7 +1158,7 @@
   setInterval(loadSuspensions, 3600e3);
   // Back in the foreground: fresh suspensions and health, as the app does on scenePhase .active.
   document.addEventListener('visibilitychange', () => { if(!document.hidden){ restyleAll(); loadSuspensions(); loadHealth(); } });
-  window.PKApp = { state, map, addSegments, openSegment, restyleAll, park, nearest, segKey };
+  window.PKApp = { state, map, addSegments, openSegment, restyleAll, park, nearest, segKey, syncAlert, toggleAlerts, alertSupport };
 })();
 </script>
 </body>
