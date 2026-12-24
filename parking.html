@@ -251,9 +251,50 @@
 // ---------------------------------------------------------------------------
 (function(root){
   const DAY = 1440;
-  const SOON = 180;  // 3 hours, as AspSchedule.soonWindow
+  // ---- app config (AppConfig.swift): Supabase table app_config, RPC get_app_config ----
+  // Built-in defaults match the seeded row; applyConfig() merges the server's JSON over them key by key and
+  // ignores anything missing or malformed, exactly as AppSettings(json:) does in the app. BLOCKING, SEVERITY,
+  // TITLES and CFG are changed in place so everything that holds them sees the new values.
   const BLOCKING = new Set(['clean','nostop','nostand','nopark','commercial','reserved']);
   const SEVERITY = { nostop:0, nostand:1, commercial:2, reserved:3, nopark:4, clean:5, meter:6, limit:7 };
+  const TITLES = { clean:'Street cleaning', nostop:'No Stopping', nostand:'No Standing', nopark:'No Parking',
+    commercial:'Commercial/loading only', reserved:'Reserved', meter:'Metered', limit:'Time limit' };
+  const DEFAULT_LEGEND = { cleaning:['Cleaning now','Within 3h','OK','Suspended'], parkNow:['No parking','Soon','Meter/limit','Free'],
+    goodUntil:['Now','<12h','<1 day','1-3 days','3+ days'] };
+  const CFG = { version:0, coverage:0.5, soon:180, goodUntil:[12, 24, 72], staleImportHours:36, staleSuspensionHours:6,
+    maxLoadSpan:0.03, colors:{}, legend: JSON.parse(JSON.stringify(DEFAULT_LEGEND)) };
+  const isNum = x => typeof x === 'number' && isFinite(x);
+  const isHex = x => typeof x === 'string' && /^#([0-9a-f]{6}|[0-9a-f]{8})$/i.test(x.trim());
+  const BUILT = JSON.stringify({ blocking:[...BLOCKING], severity:SEVERITY, titles:TITLES, cfg:CFG });
+  // Start from the built-in values each time, so a key taken out of the server copy goes back to its default.
+  function resetConfig(){
+    const b = JSON.parse(BUILT);
+    BLOCKING.clear(); b.blocking.forEach(k => BLOCKING.add(k));
+    for(const o of [SEVERITY, TITLES, CFG]) for(const k of Object.keys(o)) delete o[k];
+    Object.assign(SEVERITY, b.severity); Object.assign(TITLES, b.titles); Object.assign(CFG, b.cfg);
+  }
+  function applyConfig(j){
+    resetConfig();
+    if(!j || typeof j !== 'object' || Array.isArray(j)) return CFG;
+    if(Number.isInteger(j.version)) CFG.version = j.version;
+    if(isNum(j.coverage_min) && j.coverage_min >= 0 && j.coverage_min <= 1) CFG.coverage = j.coverage_min;
+    if(Number.isInteger(j.soon_minutes) && j.soon_minutes >= 0 && j.soon_minutes <= 1440) CFG.soon = j.soon_minutes;
+    if(Array.isArray(j.blocking) && j.blocking.length && j.blocking.every(k => typeof k === 'string')){ BLOCKING.clear(); j.blocking.forEach(k => BLOCKING.add(k)); }
+    if(j.severity && typeof j.severity === 'object') for(const [k, n] of Object.entries(j.severity)) if(Number.isInteger(n)) SEVERITY[k] = n;
+    if(j.titles && typeof j.titles === 'object') for(const [k, t] of Object.entries(j.titles)) if(typeof t === 'string' && t) TITLES[k] = t;
+    const g = j.good_until_hours;
+    if(Array.isArray(g) && g.length === 3 && g.every(isNum) && g[0] > 0 && g[0] < g[1] && g[1] < g[2]) CFG.goodUntil = g.slice();
+    if(isNum(j.stale_import_hours) && j.stale_import_hours > 0) CFG.staleImportHours = j.stale_import_hours;
+    if(isNum(j.stale_suspension_hours) && j.stale_suspension_hours > 0) CFG.staleSuspensionHours = j.stale_suspension_hours;
+    if(isNum(j.max_load_span) && j.max_load_span >= 0.005 && j.max_load_span <= 0.2) CFG.maxLoadSpan = j.max_load_span;
+    if(j.colors && typeof j.colors === 'object') for(const [pal, keys] of Object.entries(j.colors)){
+      if(!keys || typeof keys !== 'object') continue;
+      CFG.colors[pal] = {}; for(const [k, hex] of Object.entries(keys)) if(isHex(hex)) CFG.colors[pal][k] = hex.trim();
+    }
+    if(j.legend && typeof j.legend === 'object') for(const [mode, labels] of Object.entries(j.legend))
+      if(Array.isArray(labels) && CFG.legend[mode] && labels.length === CFG.legend[mode].length && labels.every(t => typeof t === 'string')) CFG.legend[mode] = labels.slice();
+    return CFG;
+  }
   const DAYN = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -274,9 +315,7 @@
 
   // ---- text (RulesEngine.title / describe, AspSchedule.describe / minutesText) ----
   function title(k){
-    return ({ clean:'Street cleaning', nostop:'No Stopping', nostand:'No Standing', nopark:'No Parking',
-      commercial:'Commercial/loading only', reserved:'Reserved', meter:'Metered', limit:'Time limit' })[k]
-      || (k ? k.charAt(0).toUpperCase() + k.slice(1) : '');
+    return TITLES[k] || (k ? k.charAt(0).toUpperCase() + k.slice(1) : '');
   }
   function minutesText(m){
     if(m === 0 || m === 1440) return 'midnight';
@@ -289,7 +328,7 @@
     return key === '1,2,3,4,5' ? 'Mon–Fri' : key === '1,2,3,4,5,6' ? 'Mon–Sat' : (d || []).filter(x => x >= 0 && x < 7).map(x => DAYN[x]).join(' & ');
   }
   function describeAsp(r){ return `${daysText(r.days)} ${minutesText(r.start)}–${minutesText(r.end)}`; }
-  function coversBlock(r){ return (r.c == null ? 1 : r.c) >= 0.5; }
+  function coversBlock(r){ return (r.c == null ? 1 : r.c) >= CFG.coverage; }
   function seasonText(mmdd){ const m = Math.max(1, Math.min(12, Math.floor(mmdd / 100))); return `${MON[m - 1]} ${mmdd % 100}`; }
   function describe(r){
     const a = { days: r.d, start: r.s, end: r.e };
@@ -373,7 +412,7 @@
       return { type:'blockedNow', reason: title(active.rule.k), until: end != null && end >= 8 * DAY ? null : end };
     }
     const nextBlock = blockingWs.find(w => w.start > now);
-    if(nextBlock && nextBlock.start - now <= SOON) return { type:'blockedSoon', reason: title(nextBlock.rule.k), at: nextBlock.start };
+    if(nextBlock && nextBlock.start - now <= CFG.soon) return { type:'blockedSoon', reason: title(nextBlock.rule.k), at: nextBlock.start };
     const m = ws.find(w => w.rule.k === 'meter' && contains(w, now));
     if(m) return { type:'metered', until: m.end, hours: m.rule.h };
     const l = ws.find(w => w.rule.k === 'limit' && contains(w, now));
@@ -435,7 +474,7 @@
     const cur = ws.find(w => contains(w, now));
     if(cur) return { type:'cleaningNow', until: cur.end };
     const next = ws.find(w => w.start > now);
-    if(next) return next.start - now <= SOON ? { type:'soon', at: next.start } : { type:'clear', next: next.start };
+    if(next) return next.start - now <= CFG.soon ? { type:'soon', at: next.start } : { type:'clear', next: next.start };
     return { type:'clear', next: null };
   }
   function statusLabel(s, base){
@@ -465,13 +504,14 @@
     const h = hoursUntilRestricted(v, ctx.now.min);
     if(h == null) return { c:'ok' };
     if(h < 0.01) return { c:'bad', dash:'long' };
-    if(h < 12) return { c:'soon', dash:'dot' };
-    if(h < 24) return { c:'mid' };
-    if(h < 72) return { c:'days' };
+    const b = CFG.goodUntil;   // good_until_hours
+    if(h < b[0]) return { c:'soon', dash:'dot' };
+    if(h < b[1]) return { c:'mid' };
+    if(h < b[2]) return { c:'days' };
     return { c:'ok' };
   }
 
-  root.PKEngine = { DAY, BLOCKING, SEVERITY, etNow, dayAt, toDate, title, minutesText, daysText, describeAsp, describe, coversBlock,
+  root.PKEngine = { DAY, BLOCKING, SEVERITY, TITLES, CFG, DEFAULT_LEGEND, applyConfig, etNow, dayAt, toDate, title, minutesText, daysText, describeAsp, describe, coversBlock,
     nycTime, nycDayTime, when, applies, windows, verdict, verdictLabel, nextMove, hoursUntilRestricted, aspWindows,
     cleaningStatus, statusLabel, appearance };
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -489,7 +529,8 @@
   const LS = { view:'pk:view', mode:'pk:mode', cb:'pk:cb', car:'pk:car.v2', ignored:'pk:ignoredCleaningBlocks.v1',
     alerts:'pk:alerts.v1', alertToken:'pk:alertToken.v1' };
   const ALERT_LEAD_MIN = 1440;  // push alert 24 hours before the next move (the app's "24 hours" lead time)
-  const MAX_LOAD_SPAN = 0.03;   // Config.maxLoadSpan: wider views (degrees of latitude) don't load curbs
+  // Config.maxLoadSpan: wider views (degrees of latitude) don't load curbs. From the app config (max_load_span).
+  const maxLoadSpan = () => E.CFG.maxLoadSpan;
 
   const el = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -498,16 +539,28 @@
 
   // ---------- palettes (CurbStyle.swift Palette) ----------
   // Standard uses iOS system colors; color-blind safe uses Okabe-Ito and dashes.
-  const PAL = {
+  // BUILT_IN is what ships; PAL is rebuilt from it plus the app config's colors (colors.standard / colors.colorBlind).
+  const BUILT_IN = {
     std: { bad:'#FF3B30', soon:'#FF9500', mid:'#FFCC00', ok:'#34C759', days:'#30B0C7', meter:'#AF52DE', suspended:'#007AFF', none:'rgba(142,142,147,.5)' },
     cb:  { bad:'#D55E00', soon:'#E69F00', mid:'#F0E442', ok:'#0072B2', days:'#56B4E9', meter:'#CC79A7', suspended:'#56B4E9', none:'rgba(142,142,147,.5)' },
   };
-  // Legend (CurbStyle.swift Legend)
-  const LEGEND = {
-    clean: [['bad','Cleaning now','long'],['soon','Within 3h','dot'],['ok','OK'],['suspended','Suspended']],
-    now:   [['bad','No parking','long'],['soon','Soon','dot'],['meter','Meter/limit'],['ok','Free']],
-    until: [['bad','Now','long'],['soon','<12h','dot'],['mid','<1 day'],['days','1-3 days'],['ok','3+ days']],
+  const PAL = { std:{ ...BUILT_IN.std }, cb:{ ...BUILT_IN.cb } };
+  // Legend (CurbStyle.swift Legend): colors and dashes here, labels from the app config (legend.<mode>).
+  const LEGEND_KEYS = {
+    clean: ['cleaning', [['bad','long'],['soon','dot'],['ok'],['suspended']]],
+    now:   ['parkNow',  [['bad','long'],['soon','dot'],['meter'],['ok']]],
+    until: ['goodUntil',[['bad','long'],['soon','dot'],['mid'],['days'],['ok']]],
   };
+  const legendFor = mode => { const [cfgMode, keys] = LEGEND_KEYS[mode]; const labels = E.CFG.legend[cfgMode] || E.DEFAULT_LEGEND[cfgMode];
+    return keys.map(([k, dash], i) => [k, labels[i], dash]); };
+  // App config: apply the saved copy now, fetch a fresh one at start (loadConfig).
+  const CFG_LS = 'pk:appConfig.v1';
+  function useConfig(j){
+    E.applyConfig(j);
+    PAL.std = { ...BUILT_IN.std, ...(E.CFG.colors.standard || {}) };
+    PAL.cb = { ...BUILT_IN.cb, ...(E.CFG.colors.colorBlind || {}) };
+  }
+  try{ const saved = localStorage.getItem(CFG_LS); if(saved) useConfig(JSON.parse(saved)); }catch(e){}
 
   const state = {
     mode: lsGet(LS.mode, 'clean'), cb: !!lsGet(LS.cb, false),
@@ -653,7 +706,7 @@
   }
   // Say so when the visible area has no curbs at all (the backend may not
   // cover every borough), rather than showing a bare map.
-  function tooWide(){ const b = map.getBounds(); return b.getNorth() - b.getSouth() > MAX_LOAD_SPAN; }
+  function tooWide(){ const b = map.getBounds(); return b.getNorth() - b.getSouth() > maxLoadSpan(); }
   function emptyCheck(){
     const b = map.getBounds(), wide = tooWide();
     let any = false;
@@ -686,6 +739,17 @@
     if(s < 129600) return `${Math.round(s / 3600)} hours ago`;
     return `${Math.round(s / 86400)} days ago`;
   }
+  // AppConfig.refresh / SegmentStore.refreshConfig: fetch the app config, redraw if it changed.
+  async function loadConfig(){
+    try{
+      const j = await rpc('get_app_config');
+      if(!j || typeof j !== 'object') return;
+      const before = JSON.stringify([E.CFG, [...E.BLOCKING], E.SEVERITY, E.TITLES]);
+      lsSet(CFG_LS, j);
+      useConfig(j);
+      if(JSON.stringify([E.CFG, [...E.BLOCKING], E.SEVERITY, E.TITLES]) !== before){ restyleAll(); loadView(); }
+    }catch(e){ /* offline or not set up: keep the saved or built-in settings */ }
+  }
   async function loadHealth(){
     try{
       const h = await rpc('data_health');
@@ -693,10 +757,10 @@
       // SegmentStore.checkHealth
       const imp = h && h.last_import_ok ? Date.now() - new Date(h.last_import_ok).getTime() : null;
       const sus = h && h.last_suspension_sync ? Date.now() - new Date(h.last_suspension_sync).getTime() : null;
-      if(imp != null && imp > 36 * 3600e3){
+      if(imp != null && imp > E.CFG.staleImportHours * 3600e3){
         const days = Math.floor(imp / 86400e3);
         staleText = `Parking data last updated ${Math.max(days, 1)} day${days === 1 ? '' : 's'} ago. Check posted signs.`;
-      } else if(sus != null && sus > 6 * 3600e3) staleText = "Suspension updates are delayed. Check NYC 311 for today's status.";
+      } else if(sus != null && sus > E.CFG.staleSuspensionHours * 3600e3) staleText = "Suspension updates are delayed. Check NYC 311 for today's status.";
       else staleText = '';
       renderBanner();
       el('pkHealthRow').innerHTML = `Signs updated ${h.last_import_ok ? esc(ago(h.last_import_ok)) : 'unknown'}.<br>Suspensions checked ${h.last_suspension_sync ? esc(ago(h.last_suspension_sync)) : 'unknown'}.<br><span class="fine">${(h.segments || 0).toLocaleString()} block faces in the parking data.</span>`;
@@ -730,7 +794,7 @@
   // ---------- legend + modes ----------
   function renderLegend(){
     const pal = state.cb ? PAL.cb : PAL.std;
-    el('pkLegend').innerHTML = LEGEND[state.mode].map(([k, t, dash]) =>
+    el('pkLegend').innerHTML = legendFor(state.mode).map(([k, t, dash]) =>
       `<span><i class="${state.cb && dash ? (dash === 'dot' ? 'dot' : 'dash') : ''}" style="border-top-color:${pal[k]}"></i>${t}</span>`).join('');
     document.querySelectorAll('.pk-modes button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === state.mode)));
   }
@@ -1148,7 +1212,7 @@
 
   // ---------- start ----------
   renderLegend(); renderIgnoredRow(); drawCar();
-  loadSuspensions(); loadHealth(); loadView();
+  loadSuspensions(); loadHealth(); loadView(); loadConfig();
   if(state.car && alertsOn()) syncAlert();
   // Search handed over from the Warehouse home page ("parking near 120 DeKalb Ave").
   const q = new URLSearchParams(location.search).get('q');
@@ -1157,7 +1221,7 @@
   setInterval(() => { if(!document.hidden) restyleAll(); }, 60e3);
   setInterval(loadSuspensions, 3600e3);
   // Back in the foreground: fresh suspensions and health, as the app does on scenePhase .active.
-  document.addEventListener('visibilitychange', () => { if(!document.hidden){ restyleAll(); loadSuspensions(); loadHealth(); } });
+  document.addEventListener('visibilitychange', () => { if(!document.hidden){ restyleAll(); loadSuspensions(); loadHealth(); loadConfig(); } });
   window.PKApp = { state, map, addSegments, openSegment, restyleAll, park, nearest, segKey, syncAlert, toggleAlerts, alertSupport };
 })();
 </script>
