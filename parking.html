@@ -86,7 +86,7 @@
     background:var(--paper);padding:5px 10px;box-shadow:0 0 0 1px var(--line);display:none;}
   .pk-loading.show{display:block;}
 
-  .pk-float{position:absolute;right:14px;z-index:900;display:flex;flex-direction:column;gap:8px;bottom:calc(118px + env(safe-area-inset-bottom));}
+  .pk-float{position:absolute;right:14px;z-index:900;display:flex;flex-direction:column;gap:8px;bottom:calc(168px + env(safe-area-inset-bottom));}
   .pk-float .icon-btn{width:44px;height:44px;box-shadow:0 6px 18px -8px rgba(29,26,22,.5);}
   .pk-float .icon-btn.car{display:none;}
   .pk-float .icon-btn.car.show{display:flex;}
@@ -162,6 +162,20 @@
   .pk-pin{width:14px;height:14px;border-radius:50%;background:var(--dept);box-shadow:0 0 0 3px var(--paper),0 2px 8px rgba(0,0,0,.35);}
   .pk-me{width:16px;height:16px;border-radius:50%;background:#1c7ed6;box-shadow:0 0 0 3px #fff,0 0 0 9px rgba(28,126,214,.18);}
 
+  .pk-susp{display:none;gap:2px 10px;flex-wrap:wrap;align-items:baseline;padding:9px 18px;background:#1f6fd1;color:#fff;font-size:12.5px;position:relative;z-index:1060;}
+  .pk-susp.show{display:flex;}
+  .pk-susp b{font-weight:600;font-size:13.5px;}
+  .pk-toast{position:absolute;top:56px;left:50%;transform:translateX(-50%);z-index:950;background:var(--ink);color:var(--paper);font-size:12.5px;
+    padding:8px 16px;border-radius:999px;max-width:calc(100% - 28px);text-align:center;opacity:0;pointer-events:none;transition:opacity .25s;}
+  .pk-toast.show{opacity:1;}
+  .pk-park{pointer-events:auto;display:flex;gap:8px;align-items:stretch;width:100%;max-width:520px;}
+  .pk-park .btn{display:flex;align-items:center;justify-content:center;text-decoration:none;box-shadow:0 10px 30px -14px rgba(29,26,22,.55);}
+  .pk-park .btn.ghost{background:var(--paper);}
+  .pk-parked{flex:1;min-width:0;text-align:left;border:1px solid var(--line-strong);background:var(--paper);padding:6px 12px;cursor:pointer;
+    box-shadow:0 10px 30px -14px rgba(29,26,22,.55);}
+  .pk-parked small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .pk-parked b{display:block;font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .pk-legend i.dot{border-top-style:dotted;}
   /* Footer from common.js sits below the full-height map. */
   .wh-foot{margin-top:0;}
 .pk-base{filter:grayscale(1) brightness(1.08) contrast(.85);opacity:.75}
@@ -183,16 +197,19 @@
     </button>
     <div class="pk-menu" id="pkMenu">
       <h3>Settings</h3>
-      <label><input type="checkbox" id="pkCB"> Color-blind palette (dashed lines for can&rsquo;t park)</label>
+      <label><input type="checkbox" id="pkCB"> Color-blind safe colors</label>
+      <div class="row fine" style="border-top:none;padding-top:0">Uses blue/orange instead of green/red and adds dashed lines for restricted curbs.</div>
       <div class="row" id="pkHiddenRow"></div>
       <div class="row" id="pkHealthRow">Checking data&hellip;</div>
-      <div class="row fine">DOT&rsquo;s sign data can lag new or temporary signs. This is a guide; posted signs are what&rsquo;s enforced.</div>
+      <div class="row fine">Rules come from NYC DOT&rsquo;s parking sign data for Brooklyn, refreshed nightly. Suspension days come from the DOT calendar and DOT announcements. Signs on the street always take priority.</div>
     </div>
   </div>
+  <div class="pk-susp" id="pkSusp" role="status"></div>
   <div class="pk-banner" id="pkBanner"></div>
   <div class="pk-mapwrap">
     <div id="map" role="application" aria-label="Map of curbs"></div>
-    <div class="pk-zoomhint" id="pkZoomHint">Zoom in to see curbs</div>
+    <div class="pk-zoomhint" id="pkZoomHint">Zoom in to see parking rules</div>
+    <div class="pk-toast" id="pkToast" role="status"></div>
     <div class="pk-zoomhint" id="pkEmptyHint">No curb data for this area yet</div>
     <div class="pk-loading" id="pkLoading">Loading curbs&hellip;</div>
     <div class="pk-float">
@@ -210,6 +227,7 @@
         <button type="button" data-mode="now" aria-pressed="false">Park now</button>
         <button type="button" data-mode="until" aria-pressed="false">Good until</button>
       </div>
+      <div class="pk-park" id="pkPark"></div>
     </div>
     <aside class="pk-sheet" id="pkSheet" aria-live="polite" aria-label="Curb details"></aside>
   </div>
@@ -217,33 +235,22 @@
 
 <script id="pk-engine">
 // ---------------------------------------------------------------------------
-// The rules engine: pure functions, no DOM. Everything is worked out in New
-// York wall-clock time, as minutes counted from today's midnight in
-// America/New_York (so 1440 is tomorrow at midnight), whatever time zone the
-// phone is in.
+// The rules engine: a line-for-line port of the iPhone app's
+// RulesEngine.swift, AspSchedule.swift and CurbStyle.swift (repo
+// stephen1270/ParkingRules). The app is the reference: change the Swift
+// first, then mirror it here (see SYNC.md in that repo).
 //
-// Segment rule format (segments.rules, built by the import-signs function):
-//   k   kind: clean | nopark | nostand | nostop | commercial | reserved | meter | limit
-//   d   days of week, 0 = Sunday
-//   s,e start/end, minutes after midnight (0..1440)
-//   c   share of the block face the sign covers (0..1)
-//   h   hour limit (meters, time limits)
-//   sch school days only (no school calendar on file, so treated as weekdays listed)
-//   sea season as [MMDD start, MMDD end], e.g. [615, 915]
-// Suspensions: holidays/emergencies suspend street cleaning. On "major" days
-// (Christmas, New Year's...) NYC also lifts every rule that isn't in effect
-// seven days a week (meters included).
+// Times are New York wall-clock minutes counted from today's midnight in
+// America/New_York (1440 = tomorrow at midnight), whatever the phone's zone.
+// Segment rule format (segments.rules, from import-signs/rules.ts):
+//   k kind, d days (0 = Sunday), s/e minutes, h hour limit, sch school days,
+//   sea [MMDD, MMDD] season, c share of the block face (< 0.5 = part of block)
 // ---------------------------------------------------------------------------
 (function(root){
   const DAY = 1440;
-  // c is the share of the block face's signs that carry the rule. A no-standing
-  // sign covering a hydrant or bus stop shouldn't paint the whole block red,
-  // so "can't park" rules need half the block; meter and time-limit signs
-  // are spread thinner along a block, so a quarter is enough.
-  const MIN_COVER = 0.5, MIN_COVER_PAY = 0.25;
-  const SOON = 180;          // "starts soon": within 3 hours
-  const HORIZON = 8;         // days to look ahead
-  const BLOCK = new Set(['clean','nopark','nostand','nostop','commercial','reserved']);
+  const SOON = 180;  // 3 hours, as AspSchedule.soonWindow
+  const BLOCKING = new Set(['clean','nostop','nostand','nopark','commercial','reserved']);
+  const SEVERITY = { nostop:0, nostand:1, commercial:2, reserved:3, nopark:4, clean:5, meter:6, limit:7 };
   const DAYN = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -252,171 +259,214 @@
   function etNow(date){
     const p = {}; for(const x of etFmt.formatToParts(date || new Date())) p[x.type] = x.value;
     const y = +p.year, m = +p.month, d = +p.day;
-    return { y, m, d, min: (+p.hour % 24) * 60 + (+p.minute), dow: new Date(Date.UTC(y, m - 1, d)).getUTCDay() };
+    return { y, m, d, min: (+p.hour % 24) * 60 + (+p.minute), dow: new Date(Date.UTC(y, m - 1, d)).getUTCDay(), at: (date || new Date()).getTime() };
   }
   function dayAt(base, off){
     const t = new Date(Date.UTC(base.y, base.m - 1, base.d + off));
     const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1, d = t.getUTCDate();
     return { off, y, m, d, dow: t.getUTCDay(), md: m * 100 + d, iso: `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}` };
   }
-  function inSeason(sea, md){
-    if(!sea || sea.length < 2) return true;
-    const [a, b] = sea;
-    return a <= b ? (md >= a && md <= b) : (md >= a || md <= b);
+  // Wall-clock minutes -> a real moment (for saving the parked car's move time).
+  function toDate(base, t){ return new Date(base.at + (t - base.min) * 60000); }
+
+  // ---- text (RulesEngine.title / describe, AspSchedule.describe / minutesText) ----
+  function title(k){
+    return ({ clean:'Street cleaning', nostop:'No Stopping', nostand:'No Standing', nopark:'No Parking',
+      commercial:'Commercial/loading only', reserved:'Reserved', meter:'Metered', limit:'Time limit' })[k]
+      || (k ? k.charAt(0).toUpperCase() + k.slice(1) : '');
   }
-  // Why a rule doesn't apply on a day it would otherwise apply, or null.
-  function suspendedBy(rule, susp){
-    if(!susp) return null;
-    if(rule.k === 'clean') return susp;
-    if(susp.kind === 'major' && (rule.d || []).length < 7) return susp;
-    return null;
+  function minutesText(m){
+    if(m === 0 || m === 1440) return 'midnight';
+    if(m === 720) return 'noon';
+    const h = Math.floor(m / 60), mm = m % 60, h12 = h % 12 === 0 ? 12 : h % 12, suf = h < 12 ? 'am' : 'pm';
+    return mm === 0 ? `${h12}${suf}` : `${h12}:${String(mm).padStart(2,'0')}${suf}`;
   }
-  // Occurrences of one rule between day offsets [from, to), as minutes from base midnight.
-  function occurrences(rule, base, suspMap, from, to){
-    const out = [];
-    for(let off = from; off < to; off++){
-      const day = dayAt(base, off);
-      if(!(rule.d || []).includes(day.dow) || !inSeason(rule.sea, day.md)) continue;
-      const sus = suspendedBy(rule, suspMap && suspMap[day.iso]);
-      out.push({ start: off * DAY + (rule.s || 0), end: off * DAY + (rule.e == null ? DAY : rule.e), rule, day, suspended: sus });
+  function describeAsp(r){
+    const key = (r.days || []).join(',');
+    const days = key === '1,2,3,4,5' ? 'Mon–Fri' : key === '1,2,3,4,5,6' ? 'Mon–Sat' : (r.days || []).map(x => DAYN[x]).join(' & ');
+    return `${days} ${minutesText(r.start)}–${minutesText(r.end)}`;
+  }
+  function coversBlock(r){ return (r.c == null ? 1 : r.c) >= 0.5; }
+  function seasonText(mmdd){ const m = Math.max(1, Math.min(12, Math.floor(mmdd / 100))); return `${MON[m - 1]} ${mmdd % 100}`; }
+  function describe(r){
+    const a = { days: r.d, start: r.s, end: r.e };
+    let text;
+    if(r.s === 0 && r.e === 1440 && r.d.length === 7) text = `${title(r.k)} anytime`;
+    else if(r.s === 0 && r.e === 1440) text = `${title(r.k)} all day ` + describeAsp(a).split(' ')[0];
+    else text = `${title(r.k)} ` + describeAsp(a);
+    if(r.h != null && (r.k === 'meter' || r.k === 'limit')) text = `${r.h}-hr ` + text.toLowerCase();
+    if(r.sch === true) text += ' (school days)';
+    if(!coversBlock(r)) text += ' (part of block)';
+    if(r.sea && r.sea.length === 2) text += ` (${seasonText(r.sea[0])}–${seasonText(r.sea[1])})`;
+    return text;
+  }
+  // DateFormatter.nycTime ("h:mm a") and nycDayTime ("EEE MMM d, h:mm a")
+  function nycTime(t){
+    const m = ((t % DAY) + DAY) % DAY, h = Math.floor(m / 60), h12 = h % 12 === 0 ? 12 : h % 12;
+    return `${h12}:${String(m % 60).padStart(2,'0')} ${h < 12 ? 'AM' : 'PM'}`;
+  }
+  function nycDayTime(t, base){ const day = dayAt(base, Math.floor(t / DAY)); return `${DAYN[day.dow]} ${MON[day.m - 1]} ${day.d}, ${nycTime(t)}`; }
+  function when(t, base){ return (t >= 0 && t < DAY) ? nycTime(t) : nycDayTime(t, base); }
+
+  // ---- RulesEngine.applies / windows / mergedEnd ----
+  function applies(r, day, susp){
+    if(r.sea && r.sea.length === 2){
+      const [a, b] = r.sea, md = day.md;
+      if(!(a <= b ? (md >= a && md <= b) : (md >= a || md <= b))) return false;
     }
-    return out;
-  }
-  function coverNeeded(r){ return (r.k === 'meter' || r.k === 'limit') ? MIN_COVER_PAY : MIN_COVER; }
-  function isPartial(r){ return r.c != null && r.c < coverNeeded(r); }
-  function usable(seg, hiddenClean){
-    return (seg.rules || []).filter(r => !isPartial(r) && !(hiddenClean && r.k === 'clean'));
-  }
-  // Merge back-to-back blocking intervals so "until" reads the real end.
-  function chainEnd(list, t){
-    let end = t, moved = true;
-    while(moved){ moved = false; for(const o of list){ if(o.start <= end && o.end > end){ end = o.end; moved = true; } } }
-    return end;
-  }
-
-  function evaluate(seg, ctx){
-    const now = ctx.now.min, base = ctx.now, susp = ctx.susp || {};
-    const today = dayAt(base, 0);
-    const rules = usable(seg, ctx.hiddenClean);
-    const occ = rules.flatMap(r => occurrences(r, base, susp, -1, HORIZON)).filter(o => !o.suspended);
-    const blocks = occ.filter(o => BLOCK.has(o.rule.k));
-    const activeBlock = blocks.filter(o => o.start <= now && o.end > now);
-    const nextBlock = blocks.filter(o => o.start > now).sort((a, b) => a.start - b.start)[0] || null;
-    const timed = occ.filter(o => (o.rule.k === 'meter' || o.rule.k === 'limit'));
-    const meterNow = timed.find(o => o.rule.k === 'meter' && o.start <= now && o.end > now) || null;
-    const limitNow = timed.find(o => o.rule.k === 'limit' && o.start <= now && o.end > now) || null;
-
-    // Good until: the earliest moment the car has to move.
-    let mustMove = null, mustWhy = null;
-    if(activeBlock.length){ mustMove = now; mustWhy = activeBlock[0].rule; }
-    else {
-      if(nextBlock){ mustMove = nextBlock.start; mustWhy = nextBlock.rule; }
-      for(const o of timed){
-        if(!o.rule.h || o.end <= now) continue;
-        const startCount = Math.max(o.start, now);
-        const deadline = startCount + o.rule.h * 60;
-        if(deadline < o.end && (mustMove == null || deadline < mustMove)){ mustMove = deadline; mustWhy = o.rule; }
+    const s = susp && susp[day.iso];
+    if(s){
+      if(r.k === 'clean') return false;
+      // On major legal holidays meters and timed restrictions are off; "anytime" rules stay.
+      if(s.kind === 'major'){
+        if(r.k === 'meter' || r.k === 'limit') return false;
+        if(!(r.s === 0 && r.e === 1440)) return false;
       }
     }
-    const blockedUntil = activeBlock.length ? chainEnd(blocks, now) : null;
-
-    // Cleaning mode
-    const allClean = (seg.rules || []).filter(r => r.k === 'clean' && !ctx.hiddenClean);
-    const cleanOcc = allClean.flatMap(r => occurrences(r, base, susp, 0, 15));
-    let clean;
-    if(!allClean.length) clean = { cls:'none', text:'No street cleaning signs on file' };
-    else if(susp[today.iso]) clean = { cls:'susp', text:`Alternate side suspended today (${susp[today.iso].reason})`, next: cleanOcc.find(o => !o.suspended && o.start > now) };
-    else {
-      const nowC = cleanOcc.find(o => !o.suspended && o.start <= now && o.end > now);
-      const nextC = cleanOcc.find(o => !o.suspended && o.start > now);
-      if(nowC) clean = { cls:'now', text:`Street cleaning now, until ${fmtClock(nowC.end % DAY)}`, occ: nowC };
-      else if(nextC && nextC.start - now <= SOON) clean = { cls:'soon', text:`Street cleaning at ${fmtClock(nextC.start % DAY)}`, next: nextC };
-      else clean = { cls:'ok', text: nextC ? `Next cleaning ${fmtWhen(nextC.start, base)}` : 'No cleaning in the next two weeks', next: nextC };
+    return true;
+  }
+  function windows(rules, base, now, susp, days){
+    const out = [];
+    for(let off = -1; off < (days || 8); off++){
+      const day = dayAt(base, off);
+      for(const r of rules){
+        if(!(r.d || []).includes(day.dow) || !applies(r, day, susp)) continue;
+        const s = off * DAY + r.s, e = off * DAY + r.e;
+        if(e > now) out.push({ start: s, end: e, rule: r });
+      }
     }
-
-    // Park now mode
-    let park;
-    if(!(seg.rules || []).length) park = { cls:'none', text:'No signs on file for this block' };
-    else if(activeBlock.length) park = { cls:'no', text:`Can't park: ${label(activeBlock[0].rule.k)}`, sub:`Until ${fmtWhen(blockedUntil, base)}` };
-    else if(nextBlock && nextBlock.start - now <= SOON) park = { cls:'soon', text:`${label(nextBlock.rule.k)} at ${fmtClock(nextBlock.start % DAY)}`, sub:'You can park now, but not for long' };
-    else if(meterNow) park = { cls:'meter', text:'Metered parking', sub: meterNow.rule.h ? `${meterNow.rule.h}-hour limit until ${fmtClock(meterNow.end % DAY)}` : `Pay until ${fmtClock(meterNow.end % DAY)}` };
-    else if(limitNow) park = { cls:'limit', text: limitNow.rule.h ? `${limitNow.rule.h}-hour limit` : 'Time limit', sub:`Until ${fmtClock(limitNow.end % DAY)}` };
-    else park = { cls:'free', text:'Free parking now' };
-    // Partial-block restrictions in effect right now get a mention.
-    const partNow = (seg.rules || []).filter(r => isPartial(r) && BLOCK.has(r.k))
-      .flatMap(r => occurrences(r, base, susp, -1, 1)).filter(o => !o.suspended && o.start <= now && o.end > now);
-    if(partNow.length && park.cls !== 'no'){
-      const p = `Part of the block: ${[...new Set(partNow.map(o => label(o.rule.k).toLowerCase()))].join(', ')}`;
-      park.sub = park.sub ? `${park.sub}. ${p}` : p;
+    return out.sort((a, b) => a.start - b.start);
+  }
+  function mergedEnd(ws, t){
+    let end = null, cursor = t, changed = true;
+    while(changed){
+      changed = false;
+      for(const w of ws) if(w.start <= cursor && w.end > cursor && (end == null || w.end > end)){ end = w.end; cursor = w.end; changed = true; }
     }
+    return end;
+  }
+  function contains(w, t){ return w.start <= t && t <= w.end; }  // DateInterval.contains (end inclusive)
 
-    // Good until mode
-    let until;
-    if(!(seg.rules || []).length) until = { cls:'none', text:'No signs on file' };
-    else if(mustMove === now) until = { cls:'no', text:"Can't park here now" };
-    else if(mustMove == null) until = { cls:'d3', text:`Good for ${HORIZON - 1}+ days` };
-    else {
-      const left = mustMove - now;
-      const cls = left < 360 ? 'h6' : left < DAY ? 'd1' : left < 3 * DAY ? 'd3a' : 'd3';
-      until = { cls, text:`Good until ${fmtWhen(mustMove, base)}`, sub: mustWhy ? `Then: ${label(mustWhy.k)}` : '' , left };
+  // Rules for a block: every rule, or its street-cleaning rules if it has no full rules yet.
+  function rulesFor(seg, ignoreCleaning){
+    let rules = (seg.rules && seg.rules.length) ? seg.rules.slice()
+      : (seg.asp_rules || []).map(a => ({ k:'clean', d:a.days, s:a.start, e:a.end }));
+    if(ignoreCleaning) rules = rules.filter(r => r.k !== 'clean');
+    return rules;
+  }
+
+  // ---- RulesEngine.verdict ----
+  function verdict(seg, ctx){
+    const now = ctx.now.min;
+    let rules = rulesFor(seg, ctx.ignoreCleaning);
+    if(!rules.length) return { type:'noData' };
+    rules = rules.filter(coversBlock);
+    const ws = windows(rules, ctx.now, now, ctx.susp);
+    const blockingWs = ws.filter(w => BLOCKING.has(w.rule.k));
+    const active = blockingWs.filter(w => contains(w, now)).sort((a, b) => SEVERITY[a.rule.k] - SEVERITY[b.rule.k])[0];
+    if(active) return { type:'blockedNow', reason: title(active.rule.k), until: mergedEnd(blockingWs, now) };
+    const nextBlock = blockingWs.find(w => w.start > now);
+    if(nextBlock && nextBlock.start - now <= SOON) return { type:'blockedSoon', reason: title(nextBlock.rule.k), at: nextBlock.start };
+    const m = ws.find(w => w.rule.k === 'meter' && contains(w, now));
+    if(m) return { type:'metered', until: m.end, hours: m.rule.h };
+    const l = ws.find(w => w.rule.k === 'limit' && contains(w, now));
+    if(l) return { type:'limited', until: l.end, hours: l.rule.h };
+    return { type:'free', until: nextBlock ? nextBlock.start : null, nextReason: nextBlock ? title(nextBlock.rule.k) : null };
+  }
+  function verdictLabel(v, base){
+    switch(v.type){
+      case 'blockedNow': return v.until != null ? `${v.reason} now, until ${when(v.until, base)}` : `${v.reason} now`;
+      case 'blockedSoon': return `${v.reason} starts at ${nycTime(v.at)}`;
+      case 'metered': { const lim = v.hours != null ? `${v.hours}-hr meter` : 'Metered'; return v.until != null ? `${lim} until ${when(v.until, base)}` : lim; }
+      case 'limited': { const lim = v.hours != null ? `${v.hours}-hr limit` : 'Time limit'; return v.until != null ? `${lim} until ${when(v.until, base)}` : lim; }
+      case 'free': return v.until == null ? 'OK to park, no restrictions this week' : `OK until ${when(v.until, base)}` + (v.nextReason ? ` (${v.nextReason})` : '');
+      default: return 'No parking signs on file for this block';
     }
-
-    return { clean, park, until, mustMove, mustWhy, nextBlock, activeBlock, blockedUntil, meterNow, limitNow,
-      upcomingClean: cleanOcc.filter(o => o.end > now).slice(0, 8) };
   }
-
-  function label(k){
-    return ({ clean:'Street cleaning', nopark:'No parking', nostand:'No standing', nostop:'No stopping', commercial:'Commercial vehicles only',
-      reserved:'Reserved parking', meter:'Metered parking', limit:'Time limit' })[k] || k;
+  // ---- RulesEngine.nextMove ----
+  function nextMove(seg, ctx){
+    const now = ctx.now.min;
+    const rules = rulesFor(seg, ctx.ignoreCleaning).filter(coversBlock);
+    const ws = windows(rules, ctx.now, now, ctx.susp).filter(w => BLOCKING.has(w.rule.k));
+    const next = ws.find(w => w.start > now);
+    if(!next) return null;
+    return { start: next.start, end: mergedEnd(ws, next.start) ?? next.end, reason: title(next.rule.k) };
   }
-  function fmtClock(min){
-    min = ((min % DAY) + DAY) % DAY;
-    if(min === 0) return 'midnight';
-    if(min === 720) return 'noon';
-    const h = Math.floor(min / 60), m = min % 60, ap = h < 12 ? 'AM' : 'PM', h12 = h % 12 || 12;
-    return m ? `${h12}:${String(m).padStart(2,'0')} ${ap}` : `${h12} ${ap}`;
-  }
-  function fmtRange(s, e){
-    if(s === 0 && (e === DAY || e == null)) return 'anytime';
-    const a = fmtClock(s), b = fmtClock(e);
-    const sameAp = s < 720 === e < 720 && s % 720 && e % 720 && e !== DAY;
-    return sameAp ? `${a.replace(/ (AM|PM)$/, '')}–${b}` : `${a}–${b}`;
-  }
-  function fmtDays(d){
-    d = [...(d || [])].sort();
-    const key = d.join('');
-    if(key === '0123456') return 'Every day';
-    if(key === '12345') return 'Mon–Fri';
-    if(key === '123456') return 'Mon–Sat';
-    if(key === '06') return 'Weekends';
-    if(d.length > 2){
-      let run = true; for(let i = 1; i < d.length; i++) if(d[i] !== d[i-1] + 1) run = false;
-      if(run) return `${DAYN[d[0]]}–${DAYN[d[d.length-1]]}`;
+  // ---- RulesEngine.hoursUntilRestricted ----
+  function hoursUntilRestricted(v, now){
+    switch(v.type){
+      case 'blockedNow': return 0;
+      case 'blockedSoon': return (v.at - now) / 60;
+      case 'metered': case 'limited': return v.until != null ? (v.until - now) / 60 : 1;
+      case 'free': return v.until != null ? (v.until - now) / 60 : null;
+      default: return null;
     }
-    return d.map(x => DAYN[x]).join(d.length === 2 ? ' & ' : ', ');
-  }
-  function fmtMD(md){ return `${MON[Math.floor(md / 100) - 1]} ${md % 100}`; }
-  // "today at 8:30 AM", "tomorrow at 11 AM", "Thu Dec 31 at 8:30 AM"
-  function fmtWhen(t, base){
-    const off = Math.floor(t / DAY), day = dayAt(base, off), clock = fmtClock(t - off * DAY);
-    if(off === 0) return `today at ${clock}`;
-    if(off === 1) return clock === 'midnight' ? 'midnight tonight' : `tomorrow at ${clock}`;
-    if(off === 2 && clock === 'midnight') return 'midnight tomorrow';
-    return `${DAYN[day.dow]} ${MON[day.m - 1]} ${day.d} at ${clock}`;
-  }
-  function describeRule(r){
-    const parts = [label(r.k)];
-    if(r.h) parts[0] += ` (${r.h}-hour limit)`;
-    let when = `${fmtDays(r.d)}, ${fmtRange(r.s || 0, r.e == null ? DAY : r.e)}`;
-    if(r.sch) when += ', school days';
-    if(r.sea) when += `, ${fmtMD(r.sea[0])} to ${fmtMD(r.sea[1])}`;
-    return { title: parts[0], when, partial: isPartial(r) };
-  }
-  function titleCase(s){
-    return String(s || '').toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase()).replace(/\b(\d+)(St|Nd|Rd|Th)\b/g, (m, n, x) => n + x.toLowerCase());
   }
 
-  root.PKEngine = { DAY, MIN_COVER, BLOCK, etNow, dayAt, inSeason, occurrences, evaluate, label, fmtClock, fmtRange, fmtDays, fmtWhen, describeRule, titleCase };
+  // ---- AspSchedule (street cleaning only, from asp_rules) ----
+  function aspWindows(aspRules, base, now, susp, days){
+    if(!aspRules || !aspRules.length) return [];
+    const out = [];
+    for(let off = 0; off < (days || 8); off++){
+      const day = dayAt(base, off);
+      if(susp && susp[day.iso]) continue;
+      for(const r of aspRules){
+        if(!(r.days || []).includes(day.dow)) continue;
+        const s = off * DAY + r.start, e = off * DAY + r.end;
+        if(e > now) out.push({ start: s, end: e });
+      }
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
+  function cleaningStatus(seg, ctx){
+    if(ctx.ignoreCleaning) return { type:'noRules' };
+    const rules = seg.asp_rules || [];
+    if(!rules.length) return { type:'noRules' };
+    const now = ctx.now.min, today = dayAt(ctx.now, 0), s = ctx.susp && ctx.susp[today.iso];
+    if(s && rules.some(r => (r.days || []).includes(today.dow))) return { type:'suspendedToday', reason: s.reason };
+    const ws = aspWindows(rules, ctx.now, now, ctx.susp);
+    const cur = ws.find(w => contains(w, now));
+    if(cur) return { type:'cleaningNow', until: cur.end };
+    const next = ws.find(w => w.start > now);
+    if(next) return next.start - now <= SOON ? { type:'soon', at: next.start } : { type:'clear', next: next.start };
+    return { type:'clear', next: null };
+  }
+  function statusLabel(s, base){
+    switch(s.type){
+      case 'cleaningNow': return `Street cleaning now, until ${nycTime(s.until)}`;
+      case 'soon': return `Street cleaning at ${nycTime(s.at)}`;
+      case 'clear': return s.next == null ? 'No street cleaning this week' : `Next cleaning ${nycDayTime(s.next, base)}`;
+      case 'suspendedToday': return `Suspended today: ${s.reason}`;
+      default: return 'No street-cleaning signs on file';
+    }
+  }
+
+  // ---- CurbStyle: which palette color and dash each state gets ----
+  // Returns { c: palette key, dash: 'long' | 'dot' | null (color-blind only), thin }
+  function appearance(mode, seg, ctx){
+    if(mode === 'clean'){
+      const s = cleaningStatus(seg, ctx);
+      return ({ cleaningNow:{ c:'bad', dash:'long' }, soon:{ c:'soon', dash:'dot' }, clear:{ c:'ok' },
+        suspendedToday:{ c:'suspended' }, noRules:{ c:'none', thin:true } })[s.type];
+    }
+    const v = verdict(seg, ctx);
+    if(mode === 'now'){
+      return ({ blockedNow:{ c:'bad', dash:'long' }, blockedSoon:{ c:'soon', dash:'dot' }, metered:{ c:'meter' }, limited:{ c:'meter' },
+        free:{ c:'ok' }, noData:{ c:'none', thin:true } })[v.type];
+    }
+    if(v.type === 'noData') return { c:'none', thin:true };
+    const h = hoursUntilRestricted(v, ctx.now.min);
+    if(h == null) return { c:'ok' };
+    if(h < 0.01) return { c:'bad', dash:'long' };
+    if(h < 12) return { c:'soon', dash:'dot' };
+    if(h < 24) return { c:'mid' };
+    if(h < 72) return { c:'days' };
+    return { c:'ok' };
+  }
+
+  root.PKEngine = { DAY, BLOCKING, SEVERITY, etNow, dayAt, toDate, title, minutesText, describeAsp, describe, coversBlock,
+    nycTime, nycDayTime, when, applies, windows, verdict, verdictLabel, nextMove, hoursUntilRestricted, aspWindows,
+    cleaningStatus, statusLabel, appearance };
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
 
@@ -426,40 +476,37 @@
   const E = window.PKEngine;
   const PK_URL = 'https://kgfqayybrfephvifdscj.supabase.co';
   const PK_KEY = 'sb_publishable_cAqTE90_pcZRdGZNC7fRww_qERHFWGa';
-  const MIN_ZOOM = 15;
   const CELL_W = 0.01, CELL_H = 0.0075;        // ~840 m squares
   const CELL_TTL = 12 * 3600e3;                 // refetch a block's signs after 12 hours
   const HOME = { lat:40.6895, lng:-73.9740, z:16 }; // Fort Greene
-  const LS = { view:'pk:view', mode:'pk:mode', cb:'pk:cb', car:'pk:car', hidden:'pk:hiddenClean' };
+  const LS = { view:'pk:view', mode:'pk:mode', cb:'pk:cb', car:'pk:car.v2', ignored:'pk:ignoredCleaningBlocks.v1' };
+  const MAX_LOAD_SPAN = 0.03;   // Config.maxLoadSpan: wider views (degrees of latitude) don't load curbs
 
   const el = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
   const lsGet = (k, d) => { try{ const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } };
   const lsSet = (k, v) => { try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} };
 
-  // ---------- palettes ----------
+  // ---------- palettes (CurbStyle.swift Palette) ----------
+  // Standard uses iOS system colors; color-blind safe uses Okabe-Ito and dashes.
   const PAL = {
-    std: { no:'#d1342b', soon:'#ef8a17', ok:'#2f9e44', susp:'#1c7ed6', none:'#9a9187', meter:'#7b3fb0', limit:'#e0b416',
-           h6:'#ef8a17', d1:'#e0b416', d3a:'#8cc152', d3:'#2f9e44' },
-    cb:  { no:'#D55E00', soon:'#E69F00', ok:'#009E73', susp:'#0072B2', none:'#999999', meter:'#CC79A7', limit:'#F0E442',
-           h6:'#E69F00', d1:'#F0E442', d3a:'#56B4E9', d3:'#009E73' },
+    std: { bad:'#FF3B30', soon:'#FF9500', mid:'#FFCC00', ok:'#34C759', days:'#30B0C7', meter:'#AF52DE', suspended:'#007AFF', none:'rgba(142,142,147,.5)' },
+    cb:  { bad:'#D55E00', soon:'#E69F00', mid:'#F0E442', ok:'#0072B2', days:'#56B4E9', meter:'#CC79A7', suspended:'#56B4E9', none:'rgba(142,142,147,.5)' },
   };
-  const MODE_KEY = {
-    clean: { now:'no', soon:'soon', ok:'ok', susp:'susp', none:'none' },
-    now:   { no:'no', soon:'soon', meter:'meter', limit:'limit', free:'ok', none:'none' },
-    until: { no:'no', h6:'h6', d1:'d1', d3a:'d3a', d3:'d3', none:'none' },
-  };
+  // Legend (CurbStyle.swift Legend)
   const LEGEND = {
-    clean: [['no','Cleaning now'],['soon','Within 3 hours'],['ok','OK'],['susp','Suspended today'],['none','No signs']],
-    now:   [['no',"Can't park"],['soon','Starts soon'],['meter','Metered'],['limit','Time limit'],['ok','Free']],
-    until: [['no',"Can't park"],['h6','Under 6 h'],['d1','Under a day'],['d3a','1–3 days'],['d3','3+ days']],
+    clean: [['bad','Cleaning now','long'],['soon','Within 3h','dot'],['ok','OK'],['suspended','Suspended']],
+    now:   [['bad','No parking','long'],['soon','Soon','dot'],['meter','Meter/limit'],['ok','Free']],
+    until: [['bad','Now','long'],['soon','<12h','dot'],['mid','<1 day'],['days','1-3 days'],['ok','3+ days']],
   };
 
   const state = {
     mode: lsGet(LS.mode, 'clean'), cb: !!lsGet(LS.cb, false),
-    hidden: new Set(lsGet(LS.hidden, [])), car: lsGet(LS.car, null),
+    ignored: new Set(lsGet(LS.ignored, [])), car: lsGet(LS.car, null),
     segs: new Map(), layers: new Map(), cells: new Map(), susp: {}, selected: null, offline: false, health: null,
   };
+  // Stable across nightly imports (Segment.key in Models.swift).
+  const segKey = s => [s.borough || '', s.on_street || '', s.from_street || '', s.to_street || '', s.side || ''].join('|');
 
   const client = window.supabase && window.supabase.createClient
     ? window.supabase.createClient(PK_URL, PK_KEY, { auth:{ persistSession:false, autoRefreshToken:false, detectSessionInUrl:false } })
@@ -519,26 +566,23 @@
   } else { window.addEventListener('load', fitToMast); }
   window.addEventListener('resize', fitToMast);
 
-  function ctx(){ return { now: E.etNow(), susp: state.susp, hiddenClean:false }; }
+  function ctx(seg){ return { now: E.etNow(), susp: state.susp, ignoreCleaning: !!(seg && state.ignored.has(segKey(seg))) }; }
   function weight(){ const z = map.getZoom(); return z >= 18 ? 7 : z >= 17 ? 5.5 : z >= 16 ? 4.2 : 3.2; }
-  function styleFor(seg, c){
-    const ev = E.evaluate(seg, { now:c.now, susp:c.susp, hiddenClean: state.hidden.has(seg.id) });
-    const sub = state.mode === 'clean' ? ev.clean : state.mode === 'now' ? ev.park : ev.until;
-    const key = MODE_KEY[state.mode][sub.cls] || 'none';
-    const pal = state.cb ? PAL.cb : PAL.std;
-    const w = weight();
-    const none = key === 'none';
-    return { color: pal[key], weight: none ? Math.max(1.5, w * 0.45) : w, opacity: none ? 0.7 : 0.95,
-      dashArray: state.cb && key === 'no' ? `${w * 1.6} ${w * 1.1}` : null, lineCap: state.cb && key === 'no' ? 'butt' : 'round' };
+  function dashFor(kind, w){ return kind === 'long' ? `${w * 1.6} ${w * 1.2}` : kind === 'dot' ? `${w * 0.4} ${w * 1.4}` : null; }
+  function styleFor(seg){
+    const a = E.appearance(state.mode, seg, ctx(seg));
+    const pal = state.cb ? PAL.cb : PAL.std, w = weight();
+    const dash = state.cb ? dashFor(a.dash, w) : null;
+    return { color: pal[a.c], weight: a.thin ? w * 0.5 : w, opacity: 0.95, dashArray: dash, lineCap: dash ? 'butt' : 'round' };
   }
   function restyleAll(){
-    const c = ctx();
-    for(const [id, layer] of state.layers) layer.setStyle(styleFor(state.segs.get(id), c));
+    for(const [id, layer] of state.layers) layer.setStyle(styleFor(state.segs.get(id)));
     renderLegend();
+    renderSuspension();
+    refreshCar(); renderParkBar();
     if(state.selected) renderSheet(state.selected, true);
   }
   function addSegments(rows){
-    const c = ctx();
     for(const r of rows){
       if(state.layers.has(r.id)) { state.segs.set(r.id, Object.assign(state.segs.get(r.id), r)); continue; }
       let g; try{ g = typeof r.geojson === 'string' ? JSON.parse(r.geojson) : r.geojson; }catch(e){ continue; }
@@ -548,7 +592,7 @@
       const seg = { id:r.id, on_street:r.on_street, from_street:r.from_street, to_street:r.to_street, side:r.side, borough:r.borough,
         asp_rules:r.asp_rules || [], rules:r.rules || [] };
       state.segs.set(r.id, seg);
-      const layer = L.polyline(lines.map(l => l.map(([x, y]) => [y, x])), Object.assign({ renderer, interactive:true, bubblingMouseEvents:false }, styleFor(seg, c)));
+      const layer = L.polyline(lines.map(l => l.map(([x, y]) => [y, x])), Object.assign({ renderer, interactive:true, bubblingMouseEvents:false }, styleFor(seg)));
       layer.on('click', ev => openSegment(r.id, ev.latlng));
       layer.addTo(map);
       state.layers.set(r.id, layer);
@@ -587,10 +631,10 @@
     return job;
   }
   async function loadView(){
-    const z = map.getZoom();
-    el('pkZoomHint').classList.toggle('show', z < MIN_ZOOM);
+    const z = map.getZoom(), wide = tooWide();
+    el('pkZoomHint').classList.toggle('show', wide);
     lsSet(LS.view, { lat: map.getCenter().lat, lng: map.getCenter().lng, z });
-    if(z < MIN_ZOOM) return;
+    if(wide) return;
     const seq = ++loadSeq;
     const keys = cellsInView().filter(k => { const c = state.cells.get(k); return !(c && c.fresh) && !(c && c.failedAt && Date.now() - c.failedAt < 30e3); });
     if(!keys.length){ emptyCheck(); return; }
@@ -600,35 +644,31 @@
   }
   // Say so when the visible area has no curbs at all (the backend may not
   // cover every borough), rather than showing a bare map.
+  function tooWide(){ const b = map.getBounds(); return b.getNorth() - b.getSouth() > MAX_LOAD_SPAN; }
   function emptyCheck(){
-    const b = map.getBounds(), z = map.getZoom();
+    const b = map.getBounds(), wide = tooWide();
     let any = false;
-    if(z >= MIN_ZOOM) for(const layer of state.layers.values()){ if(b.intersects(layer.getBounds())){ any = true; break; } }
-    el('pkEmptyHint').classList.toggle('show', z >= MIN_ZOOM && !any && !state.offline);
+    if(!wide) for(const layer of state.layers.values()){ if(b.intersects(layer.getBounds())){ any = true; break; } }
+    el('pkEmptyHint').classList.toggle('show', !wide && !any && !state.offline);
   }
   let moveTimer = null;
   map.on('moveend', () => { clearTimeout(moveTimer); el('pkEmptyHint').classList.remove('show'); moveTimer = setTimeout(loadView, 250); });
-  map.on('zoomend', () => { const c = ctx(); for(const [id, layer] of state.layers) layer.setStyle(styleFor(state.segs.get(id), c)); });
+  map.on('zoomend', () => { for(const [id, layer] of state.layers) layer.setStyle(styleFor(state.segs.get(id))); });
 
   // ---------- banners: offline / stale data ----------
-  // Banner priority: can't reach the data > a short notice > stale data.
-  let staleText = '', offlineText = '', noticeText = '';
+  // Banner priority: offline first, then stale data.
+  let staleText = '', offlineText = '';
   function setOffline(off, cachedAt){
     state.offline = off;
-    offlineText = off ? `Can't reach the parking data right now.${cachedAt ? ` Showing blocks saved ${ago(cachedAt)}.` : ''}` : '';
+    offlineText = off ? 'Offline: showing saved blocks' : '';
     renderBanner();
-  }
-  // A message that clears itself after a few seconds.
-  function notice(text, ms){
-    noticeText = text || ''; renderBanner();
-    clearTimeout(notice.t); notice.t = setTimeout(() => { noticeText = ''; renderBanner(); }, ms || 8000);
   }
   function renderBanner(){
     const b = el('pkBanner');
-    const text = offlineText || noticeText || staleText;
+    const text = offlineText || staleText;
     b.textContent = text;
     b.classList.toggle('show', !!text);
-    b.classList.toggle('off', !!(offlineText || noticeText));
+    b.classList.toggle('off', !!offlineText);
   }
   function ago(t){
     const s = (Date.now() - new Date(t).getTime()) / 1000;
@@ -641,17 +681,30 @@
     try{
       const h = await rpc('data_health');
       state.health = h;
-      const notes = [];
-      const imp = h && h.last_import_ok ? Date.now() - new Date(h.last_import_ok).getTime() : Infinity;
-      const sus = h && h.last_suspension_sync ? Date.now() - new Date(h.last_suspension_sync).getTime() : Infinity;
-      if(imp > 36 * 3600e3) notes.push(`Sign data was last updated ${h.last_import_ok ? ago(h.last_import_ok) : 'a while ago'}`);
-      if(sus > 12 * 3600e3) notes.push(`Holiday and snow-day suspensions were last checked ${h.last_suspension_sync ? ago(h.last_suspension_sync) : 'a while ago'}`);
-      staleText = notes.length ? notes.join('. ') + '. Check the posted signs.' : '';
+      // SegmentStore.checkHealth
+      const imp = h && h.last_import_ok ? Date.now() - new Date(h.last_import_ok).getTime() : null;
+      const sus = h && h.last_suspension_sync ? Date.now() - new Date(h.last_suspension_sync).getTime() : null;
+      if(imp != null && imp > 36 * 3600e3){
+        const days = Math.floor(imp / 86400e3);
+        staleText = `Parking data last updated ${Math.max(days, 1)} day${days === 1 ? '' : 's'} ago. Check posted signs.`;
+      } else if(sus != null && sus > 6 * 3600e3) staleText = "Suspension updates are delayed. Check NYC 311 for today's status.";
+      else staleText = '';
       renderBanner();
       el('pkHealthRow').innerHTML = `Signs updated ${h.last_import_ok ? esc(ago(h.last_import_ok)) : 'unknown'}.<br>Suspensions checked ${h.last_suspension_sync ? esc(ago(h.last_suspension_sync)) : 'unknown'}.<br><span class="fine">${(h.segments || 0).toLocaleString()} block faces in the parking data.</span>`;
     }catch(e){
       el('pkHealthRow').textContent = "Couldn't check how fresh the data is.";
     }
+  }
+  // SuspensionBanner
+  function renderSuspension(){
+    const t = E.dayAt(E.etNow(), 0), sp = state.susp[t.iso], b = el('pkSusp');
+    b.classList.toggle('show', !!sp);
+    b.innerHTML = sp ? `<b>ASP suspended today</b><span>${esc(sp.kind === 'major' ? `${sp.reason}. Meters also suspended.` : sp.reason)}</span>` : '';
+  }
+  function toast(text, ms){
+    const t = el('pkToast');
+    t.textContent = text; t.classList.add('show');
+    clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), ms || 4000);
   }
   async function loadSuspensions(){
     const t = E.etNow(), a = E.dayAt(t, -1).iso, b = E.dayAt(t, 16).iso;
@@ -668,8 +721,8 @@
   // ---------- legend + modes ----------
   function renderLegend(){
     const pal = state.cb ? PAL.cb : PAL.std;
-    el('pkLegend').innerHTML = LEGEND[state.mode].map(([k, t]) =>
-      `<span><i class="${state.cb && k === 'no' ? 'dash' : ''}${k === 'none' ? ' thin' : ''}" style="border-top-color:${pal[k]}"></i>${t}</span>`).join('');
+    el('pkLegend').innerHTML = LEGEND[state.mode].map(([k, t, dash]) =>
+      `<span><i class="${state.cb && dash ? (dash === 'dot' ? 'dot' : 'dash') : ''}" style="border-top-color:${pal[k]}"></i>${t}</span>`).join('');
     document.querySelectorAll('.pk-modes button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === state.mode)));
   }
   document.querySelectorAll('.pk-modes button').forEach(b => b.addEventListener('click', () => {
@@ -678,16 +731,13 @@
   el('pkCB').checked = state.cb;
   el('pkCB').addEventListener('change', e => { state.cb = e.target.checked; lsSet(LS.cb, state.cb); restyleAll(); });
 
-  // ---------- curb sheet ----------
-  const SIDE = { N:'north side', S:'south side', E:'east side', W:'west side' };
-  function blockName(s){
-    const on = E.titleCase(s.on_street), from = E.titleCase(s.from_street), to = E.titleCase(s.to_street);
-    return { on, between: from && to ? `${from} to ${to}` : (from || to || ''), side: SIDE[s.side] || '' };
-  }
-  function swatch(cls, kind){
-    const pal = state.cb ? PAL.cb : PAL.std;
-    return pal[MODE_KEY[kind][cls] || 'none'];
-  }
+  // ---------- curb sheet (SegmentDetailView) ----------
+  const SIDE_NAME = { N:'North', S:'South', E:'East', W:'West' };
+  // Swift's String.capitalized: first letter of each word upper, the rest lower.
+  const capWords = s => String(s || '').toLowerCase().replace(/(^|[\s\-\/])([a-z0-9])/g, (m, a, b) => a + b.toUpperCase());
+  const segTitle = s => capWords(s.on_street);
+  const segSubtitle = s => `${SIDE_NAME[s.side] || s.side || ''} side, ${capWords(s.from_street)} to ${capWords(s.to_street)}`;
+  function swatchColor(mode, seg){ const a = E.appearance(mode, seg, ctx(seg)); return (state.cb ? PAL.cb : PAL.std)[a.c]; }
   async function openSegment(id, latlng){
     state.selected = { id, latlng, detail:null, view:'info' };
     pinLayer.clearLayers();
@@ -699,77 +749,66 @@
       if(state.selected && state.selected.id === id){ state.selected.detailError = true; renderSheet(state.selected, true); }
     }
   }
+  const cleanedSign = t => String(t || '').replace(/\s*\(SUPERSEDES[^)]*\)/g, '');
   function renderSheet(sel, keepScroll){
     const sheet = el('pkSheet');
     const seg = state.segs.get(sel.id);
     if(!seg){ closeSheet(); return; }
     const scroll = sheet.scrollTop;
-    const c = ctx();
-    const hidden = state.hidden.has(seg.id);
-    const ev = E.evaluate(seg, { now:c.now, susp:c.susp, hiddenClean: hidden });
-    const nm = blockName(seg);
-    const isCar = state.car && state.car.segId === seg.id;
+    const c = ctx(seg);
+    const ignored = c.ignoreCleaning;
     let html = `<div class="pk-grab"><span></span><span class="bar"></span><button class="pk-close" type="button" data-act="close" aria-label="Close">&times;</button></div>
-      <h2>${esc(nm.on)}</h2><p class="sub">${esc(nm.between)}${nm.side ? ` &middot; ${esc(nm.side)}` : ''}${seg.borough ? ` &middot; ${esc(seg.borough)}` : ''}</p>`;
+      <h2>${esc(segTitle(seg))}</h2><p class="sub">${esc(segSubtitle(seg))}</p>`;
+    if(sel.view === 'report'){ sheet.innerHTML = html + reportForm(seg, ignored); bindSheet(sel); return; }
 
-    if(sel.view === 'report'){ sheet.innerHTML = html + reportForm(seg, hidden); bindSheet(sel); return; }
+    // Right now
+    const v = E.verdict(seg, c);
+    html += `<div class="pk-sec"><h3>Right now</h3></div><div class="pk-now" style="border-top:none;padding-top:0"><span class="sw" style="background:${swatchColor('now', seg)}"></span><div><b>${esc(E.verdictLabel(v, c.now))}</b></div></div>`;
+    if(ignored) html += `<p class="pk-note">You marked this block&rsquo;s cleaning signs as not matching. Cleaning rules are ignored here.</p>`;
+    html += `<div class="pk-actions" style="border-top:none;padding-top:4px"><button class="btn" type="button" data-act="park">I parked on this block</button></div>`;
 
-    html += `<div class="pk-now"><span class="sw" style="background:${swatch(ev.park.cls,'now')}"></span><div><b>${esc(ev.park.text)}</b>${ev.park.sub ? `<span>${esc(ev.park.sub)}</span>` : ''}</div></div>`;
-    html += `<div class="pk-now"><span class="sw" style="background:${swatch(ev.until.cls,'until')}"></span><div><b>${esc(ev.until.text)}</b>${ev.until.sub ? `<span>${esc(ev.until.sub)}</span>` : ''}</div></div>`;
-    if(hidden) html += `<p class="pk-note">You hid this block&rsquo;s cleaning rules on this device. <button class="linkish" data-act="unhide" style="border:none;background:none;padding:0;color:var(--dept);text-decoration:underline;cursor:pointer;font-size:inherit">Show them again</button></p>`;
+    // Rules on this side of the block
+    const rules = [...(seg.rules || [])].sort((a, b) => (E.SEVERITY[a.k] ?? 9) - (E.SEVERITY[b.k] ?? 9) || a.s - b.s);
+    html += `<div class="pk-sec"><h3>Rules on this side of the block</h3><ul>`;
+    if(!rules.length && !(seg.asp_rules || []).length) html += `<li class="off" style="text-decoration:none">No parking signs on file.</li>`;
+    else if(!rules.length) html += seg.asp_rules.map(r => `<li><div>${esc('Street cleaning ' + E.describeAsp(r))}</div></li>`).join('');
+    else html += rules.map(r => `<li><div>${esc(E.describe(r))}</div></li>`).join('');
+    html += `</ul>${rules.length ? '<p class="pk-note">Signs can apply to only part of the block (see arrows below). The app uses the strictest rule.</p>' : ''}</div>`;
 
-    // every rule on the block
-    const rules = [...(seg.rules || [])].sort((a, b) => (b.c || 1) - (a.c || 1));
-    if(rules.length){
-      html += `<div class="pk-sec"><h3>Rules on this block</h3><ul>${rules.map(r => {
-        const d = E.describeRule(r);
-        const dim = hidden && r.k === 'clean';
-        return `<li class="${dim ? 'off' : ''}"><span class="k" style="background:${E.BLOCK.has(r.k) ? (state.cb ? PAL.cb.no : PAL.std.no) : r.k === 'meter' ? (state.cb ? PAL.cb.meter : PAL.std.meter) : (state.cb ? PAL.cb.limit : PAL.std.limit)}"></span>
-          <div>${esc(d.title)}<small>${esc(d.when)}${d.partial ? ' &middot; part of the block' : ''}</small></div></li>`;
-      }).join('')}</ul></div>`;
+    // Upcoming street cleaning
+    if((seg.asp_rules || []).length){
+      const next = E.aspWindows(seg.asp_rules, c.now, c.now.min, c.susp).filter(w => w.start > c.now.min).slice(0, 3);
+      html += `<div class="pk-sec"><h3>Upcoming street cleaning</h3><ul>${next.length
+        ? next.map(w => `<li><div>${esc(E.nycDayTime(w.start, c.now))}</div></li>`).join('')
+        : '<li class="off" style="text-decoration:none">None in the next week</li>'}</ul></div>`;
     }
-    // upcoming cleanings
-    if(ev.upcomingClean.length){
-      html += `<div class="pk-sec"><h3>Upcoming cleanings</h3><ul>${ev.upcomingClean.map(o =>
-        `<li class="${o.suspended ? 'off' : ''}"><div>${esc(cap(E.fmtWhen(o.start, c.now)))}&ndash;${esc(E.fmtClock(o.end % E.DAY))}${o.suspended ? `<small>Suspended: ${esc(o.suspended.reason)}</small>` : ''}</div></li>`).join('')}</ul></div>`;
-    }
-    // signs
+
+    // All signs on this block face
     const d = sel.detail;
-    html += `<div class="pk-sec"><h3>DOT signs</h3>`;
-    if(d && Array.isArray(d.signs) && d.signs.length){
-      const seen = new Set();
-      html += `<ul>${d.signs.filter(s => { const k = (s.code || '') + '|' + (s.text || ''); if(seen.has(k)) return false; seen.add(k); return true; })
-        .map(s => `<li class="pk-sign"><div><code>${esc(s.code || '')}</code>${esc(s.text || '')}</div></li>`).join('')}</ul>`;
-      if(d.updated_at) html += `<p class="pk-note">From DOT&rsquo;s sign list, updated ${esc(ago(d.updated_at))}.</p>`;
-    } else if(sel.detailError) html += `<p class="pk-note">Couldn&rsquo;t load the signs for this block.</p>`;
-    else if(d) html += `<p class="pk-note">No signs listed.</p>`;
-    else html += `<p class="pk-note">Loading signs&hellip;</p>`;
-    html += `</div>`;
-
-    html += `<div class="pk-actions">
-      ${isCar ? `<button class="btn ghost" type="button" data-act="unpark">Clear my car</button>` : `<button class="btn" type="button" data-act="park" ${ev.mustMove === c.now.min ? 'disabled' : ''}>Park here</button>`}
-      <button class="btn ghost" type="button" data-act="report">Signs here don&rsquo;t match?</button>
-    </div>`;
-    if(isCar) html += `<p class="pk-note">Your car is parked here since ${esc(new Date(state.car.at).toLocaleString([], { weekday:'short', hour:'numeric', minute:'2-digit' }))}.</p>`;
+    html += `<div class="pk-sec"><h3>All signs on this block face</h3>`;
+    if(d && Array.isArray(d.signs)){
+      html += `<ul>${d.signs.map(s => `<li class="pk-sign"><div>${esc(cleanedSign(s.text))}<small>${s.code ? esc(s.code) : ''}${s.code && s.arrow ? ' &middot; ' : ''}${s.arrow ? `Arrow: ${esc(s.arrow)}` : ''}</small></div></li>`).join('')}</ul>`;
+      if(d.updated_at) html += `<p class="pk-note">DOT data updated ${esc(new Date(d.updated_at).toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric', timeZone:'America/New_York' }))}. Always check the posted signs.</p>`;
+    } else if(sel.detailError) html += `<p class="pk-note">${state.offline ? 'Sign details need a connection.' : "Couldn't load the signs for this block."}</p>`;
+    else html += `<p class="pk-note">Loading&hellip;</p>`;
+    html += `</div><div class="pk-actions"><button class="btn ghost" type="button" data-act="report">Signs here don&rsquo;t match?</button></div>`;
     sheet.innerHTML = html;
     sheet.classList.add('open');
-    if(keepScroll) sheet.scrollTop = scroll; else sheet.scrollTop = 0;
+    sheet.scrollTop = keepScroll ? scroll : 0;
     bindSheet(sel);
   }
-  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-  function reportForm(seg, hidden){
+  // ReportBlockView
+  function reportForm(seg, ignored){
     return `<form class="pk-form" id="pkReport">
-      <div class="pk-sec"><h3>What&rsquo;s different on the street?</h3>
-        <label><input type="radio" name="kind" value="no_cleaning_sign" required> There&rsquo;s no street cleaning sign here</label>
-        <label><input type="radio" name="kind" value="different_times"> The cleaning days or times are different</label>
-        <label><input type="radio" name="kind" value="other_rule"> Another rule is wrong or missing</label>
-        <label><input type="radio" name="kind" value="other"> Something else</label>
-        <textarea name="note" maxlength="500" placeholder="What does the sign say? (optional)"></textarea>
-        <label><input type="checkbox" name="hide" ${hidden ? 'checked' : ''}> Hide this block&rsquo;s cleaning rules on this device</label>
+      <div class="pk-sec"><h3>Report this block</h3>
+        <label><input type="radio" name="kind" value="no_cleaning" checked> No street-cleaning sign here</label>
+        <label><input type="radio" name="kind" value="different_schedule"> Different cleaning days/times</label>
+        <label><input type="radio" name="kind" value="other"> Other</label>
+        <textarea name="note" maxlength="500" placeholder="What do the signs say? (optional)"></textarea>
+        <label><input type="checkbox" name="ignore" ${ignored ? 'checked' : ''}> Ignore cleaning rules on this block for me</label>
       </div>
       <div class="pk-msg" id="pkReportMsg"></div>
-      <div class="pk-actions"><button class="btn" type="submit">Send report</button><button class="btn ghost" type="button" data-act="back">Cancel</button></div>
-      <p class="pk-note">Reports go to the parking database so the block can be checked. Nothing about you is sent.</p>
+      <div class="pk-actions"><button class="btn" type="submit">Send</button><button class="btn ghost" type="button" data-act="back">Cancel</button></div>
     </form>`;
   }
   function bindSheet(sel){
@@ -780,89 +819,164 @@
       if(a === 'close') closeSheet();
       else if(a === 'report'){ sel.view = 'report'; renderSheet(sel); }
       else if(a === 'back'){ sel.view = 'info'; renderSheet(sel); }
-      else if(a === 'park') parkHere(seg, sel.latlng);
-      else if(a === 'unpark') clearCar();
-      else if(a === 'unhide'){ setHidden(seg.id, false); }
+      else if(a === 'park'){ closeSheet(); park(seg, midpoint(seg)); }
     }));
     const form = el('pkReport');
     if(form) form.addEventListener('submit', async e => {
       e.preventDefault();
       const seg = state.segs.get(sel.id), f = new FormData(form), msg = el('pkReportMsg');
       const btn = form.querySelector('button[type=submit]');
-      btn.disabled = true; msg.className = 'pk-msg'; msg.textContent = 'Sending…';
-      setHidden(seg.id, !!f.get('hide'), true);
+      btn.disabled = true; btn.textContent = 'Sending…'; msg.className = 'pk-msg'; msg.textContent = '';
+      setIgnored(segKey(seg), !!f.get('ignore'));
       try{
         if(!client) throw new Error('offline');
-        const { error } = await client.from('block_reports').insert({ segment_id: seg.id, on_street: seg.on_street, from_street: seg.from_street,
-          to_street: seg.to_street, side: seg.side, borough: seg.borough, kind: String(f.get('kind') || 'other'), note: String(f.get('note') || '').slice(0, 500) || null });
+        const { error } = await client.from('block_reports').insert({ segment_id: seg.id, on_street: seg.on_street, from_street: seg.from_street || '',
+          to_street: seg.to_street || '', side: seg.side || '', borough: seg.borough || '', kind: String(f.get('kind') || 'other'), note: String(f.get('note') || '') });
         if(error) throw error;
-        msg.textContent = 'Thanks. The report was sent.';
-        setTimeout(() => { if(state.selected === sel){ sel.view = 'info'; renderSheet(sel); } }, 1400);
+        sel.view = 'info'; renderSheet(sel);
       }catch(err){
         console.warn('NYC ASP: report failed', err);
-        msg.className = 'pk-msg err'; msg.textContent = "Couldn't send the report. Try again when you're online.";
-        btn.disabled = false;
+        msg.textContent = "Couldn't send the report right now, but your setting for this block is saved.";
+        btn.disabled = false; btn.textContent = 'Send';
       }
     });
   }
   function closeSheet(){ el('pkSheet').classList.remove('open'); state.selected = null; pinLayer.clearLayers(); }
   map.on('click', () => { if(state.selected) closeSheet(); el('pkMenu').classList.remove('open'); });
 
-  function setHidden(id, on, quiet){
-    if(on) state.hidden.add(id); else state.hidden.delete(id);
-    lsSet(LS.hidden, [...state.hidden]);
-    const layer = state.layers.get(id); if(layer) layer.setStyle(styleFor(state.segs.get(id), ctx()));
-    renderHiddenRow();
-    if(!quiet && state.selected) renderSheet(state.selected, true);
+  // Blocks where the cleaning signs don't match: kept by the block's stable key
+  // (borough|on|from|to|side), like the app's BlockOverrides, since database ids
+  // change with each nightly import.
+  function setIgnored(key, on){
+    if(on) state.ignored.add(key); else state.ignored.delete(key);
+    lsSet(LS.ignored, [...state.ignored]);
+    restyleAll();
+    renderIgnoredRow();
   }
-  function renderHiddenRow(){
-    const n = state.hidden.size;
-    el('pkHiddenRow').innerHTML = n ? `${n} block${n === 1 ? '' : 's'} with cleaning rules hidden on this device. <button class="linkish" type="button" id="pkUnhideAll">Show all</button>`
-      : '<span class="fine">No blocks hidden. &ldquo;Signs here don&rsquo;t match?&rdquo; can hide a block&rsquo;s cleaning rules on this device.</span>';
-    const b = el('pkUnhideAll'); if(b) b.addEventListener('click', () => { const ids = [...state.hidden]; state.hidden.clear(); lsSet(LS.hidden, []); ids.forEach(id => { const l = state.layers.get(id); if(l) l.setStyle(styleFor(state.segs.get(id), ctx())); }); renderHiddenRow(); });
+  function renderIgnoredRow(){
+    const n = state.ignored.size;
+    el('pkHiddenRow').innerHTML = n ? `Cleaning rules ignored on ${n} block${n === 1 ? '' : 's'} on this device. <button class="linkish" type="button" id="pkUnhideAll">Use them again</button>`
+      : '<span class="fine">&ldquo;Signs here don&rsquo;t match?&rdquo; can ignore a block&rsquo;s cleaning rules on this device.</span>';
+    const b = el('pkUnhideAll'); if(b) b.addEventListener('click', () => { state.ignored.clear(); lsSet(LS.ignored, []); restyleAll(); renderIgnoredRow(); });
   }
 
-  // ---------- Park here (saved in this browser) ----------
+  // ---------- parked car (ParkedCarStore + the bottom bar) ----------
   const carIcon = L.divIcon({ className:'', iconSize:[30,30], iconAnchor:[15,15],
     html:`<div class="pk-car-icon" style="width:30px;height:30px">${el('pkCarBtn').innerHTML}</div>` });
-  function parkHere(seg, latlng){
+  const dayTimeFmt = new Intl.DateTimeFormat('en-US', { timeZone:'America/New_York', weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
+  const fmtMoment = iso => dayTimeFmt.format(new Date(iso)).replace(/^(\w{3}),/, '$1');   // "Thu Dec 31, 8:30 AM"
+  function midpoint(seg){
     const layer = state.layers.get(seg.id);
-    const ll = latlng || (layer ? layer.getCenter() : null);
-    if(!ll) return;
-    state.car = { segId: seg.id, lat: ll.lat, lng: ll.lng, at: new Date().toISOString(), seg: { id:seg.id, on_street:seg.on_street, from_street:seg.from_street,
-      to_street:seg.to_street, side:seg.side, borough:seg.borough, rules:seg.rules, asp_rules:seg.asp_rules } };
-    lsSet(LS.car, state.car);
-    drawCar(); renderSheet(state.selected, true);
+    if(!layer) return null;
+    const ll = layer.getLatLngs(), line = Array.isArray(ll[0]) ? ll[0] : ll;
+    return line[Math.floor(line.length / 2)];
   }
-  function clearCar(){ state.car = null; try{ localStorage.removeItem(LS.car); }catch(e){} drawCar(); if(state.selected) renderSheet(state.selected, true); }
+  function moveFor(seg){
+    const c = ctx(seg), m = E.nextMove(seg, c);
+    return m ? { at: E.toDate(c.now, m.start).toISOString(), reason: m.reason } : null;
+  }
+  function park(seg, ll){
+    if(!ll) return;
+    const move = seg ? moveFor(seg) : null;
+    state.car = { lat: ll.lat, lng: ll.lng, parkedAt: new Date().toISOString(), segmentID: seg ? seg.id : null,
+      segmentKey: seg ? segKey(seg) : null, segmentLabel: seg ? `${segTitle(seg)}, ${segSubtitle(seg)}` : null,
+      nextCleaning: move ? move.at : null, nextReason: move ? move.reason : null,
+      seg: seg ? { id:seg.id, on_street:seg.on_street, from_street:seg.from_street, to_street:seg.to_street, side:seg.side, borough:seg.borough, rules:seg.rules, asp_rules:seg.asp_rules } : null };
+    lsSet(LS.car, state.car);
+    drawCar();
+    let msg;
+    if(!seg) msg = "Saved. Couldn't match a block face, so no reminder.";
+    else if(move) msg = `Saved. Move by ${fmtMoment(move.at)}${move.reason ? ` (${move.reason})` : ''}.`;
+    else msg = 'Saved. No restrictions here in the next week.';
+    toast(msg, 4000);
+  }
+  // Recompute the move time with fresh rules and suspensions (ParkedCarStore.refresh).
+  function refreshCar(){
+    if(!state.car || !state.car.segmentKey) return;
+    let seg = null;
+    for(const s of state.segs.values()) if(segKey(s) === state.car.segmentKey){ seg = s; break; }
+    if(!seg && state.car.seg) seg = state.car.seg;
+    if(!seg) return;
+    const move = moveFor(seg);
+    state.car.nextCleaning = move ? move.at : null; state.car.nextReason = move ? move.reason : null;
+    if(state.segs.has(seg.id)) state.car.segmentID = seg.id;
+    lsSet(LS.car, state.car);
+  }
+  function clearCar(){ state.car = null; try{ localStorage.removeItem(LS.car); }catch(e){} drawCar(); }
   function drawCar(){
     carLayer.clearLayers();
     el('pkCarBtn').classList.toggle('show', !!state.car);
-    if(!state.car) return;
-    const m = L.marker([state.car.lat, state.car.lng], { icon: carIcon, keyboard:false, zIndexOffset:1000 }).addTo(carLayer);
-    m.on('click', showCar);
+    if(state.car){
+      const m = L.marker([state.car.lat, state.car.lng], { icon: carIcon, keyboard:false, zIndexOffset:1000 }).addTo(carLayer);
+      m.on('click', showCar);
+    }
+    renderParkBar();
+  }
+  function renderParkBar(){
+    const bar = el('pkPark');
+    if(!state.car){
+      bar.innerHTML = `<button class="btn" type="button" id="pkParkHere" style="flex:1">Park here</button>`;
+      el('pkParkHere').addEventListener('click', parkAtCurrentLocation);
+      return;
+    }
+    const top = state.car.nextReason ? `Parked · next: ${state.car.nextReason}` : 'Parked';
+    const main = state.car.nextCleaning ? `Move by ${fmtMoment(state.car.nextCleaning)}` : 'Nothing scheduled this week';
+    bar.innerHTML = `<button type="button" class="pk-parked" id="pkParkedInfo"><small>${esc(top)}</small><b>${esc(main)}</b></button>
+      <a class="btn ghost" id="pkWalk" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${state.car.lat},${state.car.lng}&dirflg=w" aria-label="Walk to my car">Walk</a>
+      <button class="btn ghost" type="button" id="pkClearCar" aria-label="Clear parked car">Clear</button>`;
+    el('pkParkedInfo').addEventListener('click', showCar);
+    el('pkClearCar').addEventListener('click', clearCar);
   }
   function showCar(){
     if(!state.car) return;
-    // Not loaded yet (or offline): use the copy saved with the car; the real
-    // block replaces it when its area loads.
-    if(!state.segs.has(state.car.segId) && state.car.seg) state.segs.set(state.car.segId, Object.assign({}, state.car.seg));
     map.setView([state.car.lat, state.car.lng], Math.max(map.getZoom(), 17));
-    openSegment(state.car.segId, L.latLng(state.car.lat, state.car.lng));
   }
   el('pkCarBtn').addEventListener('click', showCar);
 
+  // Closest loaded block face within maxMeters (SegmentStore.nearest).
+  function nearest(ll, maxMeters){
+    const k = Math.cos(ll.lat * Math.PI / 180) * 111320, kl = 110540;
+    const px = ll.lng * k, py = ll.lat * kl;
+    let best = null, bestD = Infinity;
+    for(const [id, layer] of state.layers){
+      const raw = layer.getLatLngs(), lines = Array.isArray(raw[0]) ? raw : [raw];
+      for(const line of lines) for(let i = 0; i < line.length; i++){
+        const a = line[i], b = line[Math.min(i + 1, line.length - 1)];
+        const ax = a.lng * k, ay = a.lat * kl, bx = b.lng * k, by = b.lat * kl, dx = bx - ax, dy = by - ay;
+        const l2 = dx * dx + dy * dy;
+        const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+        const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+        if(d < bestD){ bestD = d; best = id; }
+      }
+    }
+    return bestD <= maxMeters ? state.segs.get(best) : null;
+  }
+  function locate(){
+    return new Promise((res, rej) => {
+      if(!navigator.geolocation) return rej(new Error("This browser can't share your location."));
+      navigator.geolocation.getCurrentPosition(p => res(L.latLng(p.coords.latitude, p.coords.longitude)),
+        err => rej(new Error(err.code === 1 ? 'Location is off for this site. Turn it on in Settings > Safari > Location (or your browser settings).' : "Couldn't find your location.")),
+        { enableHighAccuracy:true, timeout:10000, maximumAge:30000 });
+    });
+  }
+  function showMe(ll){
+    meLayer.clearLayers();
+    L.marker(ll, { icon: L.divIcon({ className:'', html:'<div class="pk-me"></div>', iconSize:[16,16], iconAnchor:[8,8] }), interactive:false }).addTo(meLayer);
+  }
+  async function parkAtCurrentLocation(){
+    try{
+      const ll = await locate();
+      showMe(ll);
+      map.setView(ll, Math.max(map.getZoom(), 17), { animate:false });
+      await loadView();
+      park(nearest(ll, 25), ll);
+    }catch(e){ toast(e.message, 6000); }
+  }
+
   // ---------- where am I ----------
-  el('pkLocate').addEventListener('click', () => {
-    if(!navigator.geolocation){ notice("This browser can't share your location."); return; }
-    navigator.geolocation.getCurrentPosition(p => {
-      const ll = [p.coords.latitude, p.coords.longitude];
-      meLayer.clearLayers();
-      L.marker(ll, { icon: L.divIcon({ className:'', html:'<div class="pk-me"></div>', iconSize:[16,16], iconAnchor:[8,8] }), interactive:false }).addTo(meLayer);
-      map.setView(ll, Math.max(map.getZoom(), 17));
-    }, err => {
-      notice(err.code === 1 ? 'Location is off for this site. Turn it on in Settings > Safari > Location (or your browser settings).' : "Couldn't find your location.", 6000);
-    }, { enableHighAccuracy:true, timeout:10000, maximumAge:30000 });
+  el('pkLocate').addEventListener('click', async () => {
+    try{ const ll = await locate(); showMe(ll); map.setView(ll, Math.max(map.getZoom(), 17)); }
+    catch(e){ toast(e.message, 6000); }
   });
 
   // ---------- address search (NYC GeoSearch, falling back to OpenStreetMap) ----------
@@ -924,7 +1038,7 @@
   document.addEventListener('click', e => { if(!e.target.closest('.pk-menu') && !e.target.closest('#pkMenuBtn')) el('pkMenu').classList.remove('open'); });
 
   // ---------- start ----------
-  renderLegend(); renderHiddenRow(); drawCar();
+  renderLegend(); renderIgnoredRow(); drawCar();
   loadSuspensions(); loadHealth(); loadView();
   // Search handed over from the Warehouse home page ("parking near 120 DeKalb Ave").
   const q = new URLSearchParams(location.search).get('q');
@@ -932,8 +1046,9 @@
   // Recolor every minute (times move on), refresh suspensions hourly.
   setInterval(() => { if(!document.hidden) restyleAll(); }, 60e3);
   setInterval(loadSuspensions, 3600e3);
-  document.addEventListener('visibilitychange', () => { if(!document.hidden) restyleAll(); });
-  window.PKApp = { state, map, addSegments, openSegment, restyleAll };
+  // Back in the foreground: fresh suspensions and health, as the app does on scenePhase .active.
+  document.addEventListener('visibilitychange', () => { if(!document.hidden){ restyleAll(); loadSuspensions(); loadHealth(); } });
+  window.PKApp = { state, map, addSegments, openSegment, restyleAll, park, nearest, segKey };
 })();
 </script>
 </body>
