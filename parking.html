@@ -281,18 +281,18 @@
     const h = Math.floor(m / 60), mm = m % 60, h12 = h % 12 === 0 ? 12 : h % 12, suf = h < 12 ? 'am' : 'pm';
     return mm === 0 ? `${h12}${suf}` : `${h12}:${String(mm).padStart(2,'0')}${suf}`;
   }
-  function describeAsp(r){
-    const key = (r.days || []).join(',');
-    const days = key === '1,2,3,4,5' ? 'Mon–Fri' : key === '1,2,3,4,5,6' ? 'Mon–Sat' : (r.days || []).map(x => DAYN[x]).join(' & ');
-    return `${days} ${minutesText(r.start)}–${minutesText(r.end)}`;
+  function daysText(d){
+    const key = (d || []).join(',');
+    return key === '1,2,3,4,5' ? 'Mon–Fri' : key === '1,2,3,4,5,6' ? 'Mon–Sat' : (d || []).filter(x => x >= 0 && x < 7).map(x => DAYN[x]).join(' & ');
   }
+  function describeAsp(r){ return `${daysText(r.days)} ${minutesText(r.start)}–${minutesText(r.end)}`; }
   function coversBlock(r){ return (r.c == null ? 1 : r.c) >= 0.5; }
   function seasonText(mmdd){ const m = Math.max(1, Math.min(12, Math.floor(mmdd / 100))); return `${MON[m - 1]} ${mmdd % 100}`; }
   function describe(r){
     const a = { days: r.d, start: r.s, end: r.e };
     let text;
     if(r.s === 0 && r.e === 1440 && r.d.length === 7) text = `${title(r.k)} anytime`;
-    else if(r.s === 0 && r.e === 1440) text = `${title(r.k)} all day ` + describeAsp(a).split(' ')[0];
+    else if(r.s === 0 && r.e === 1440) text = `${title(r.k)} all day ` + daysText(r.d);
     else text = `${title(r.k)} ` + describeAsp(a);
     if(r.h != null && (r.k === 'meter' || r.k === 'limit')) text = `${r.h}-hr ` + text.toLowerCase();
     if(r.sch === true) text += ' (school days)';
@@ -364,7 +364,11 @@
     const ws = windows(rules, ctx.now, now, ctx.susp);
     const blockingWs = ws.filter(w => BLOCKING.has(w.rule.k));
     const active = blockingWs.filter(w => contains(w, now)).sort((a, b) => SEVERITY[a.rule.k] - SEVERITY[b.rule.k])[0];
-    if(active) return { type:'blockedNow', reason: title(active.rule.k), until: mergedEnd(blockingWs, now) };
+    if(active){
+      // A run that lasts past the last day of windows (8 days from today's midnight) has no real end in view.
+      const end = mergedEnd(blockingWs, now);
+      return { type:'blockedNow', reason: title(active.rule.k), until: end != null && end >= 8 * DAY ? null : end };
+    }
     const nextBlock = blockingWs.find(w => w.start > now);
     if(nextBlock && nextBlock.start - now <= SOON) return { type:'blockedSoon', reason: title(nextBlock.rule.k), at: nextBlock.start };
     const m = ws.find(w => w.rule.k === 'meter' && contains(w, now));
@@ -375,7 +379,7 @@
   }
   function verdictLabel(v, base){
     switch(v.type){
-      case 'blockedNow': return v.until != null ? `${v.reason} now, until ${when(v.until, base)}` : `${v.reason} now`;
+      case 'blockedNow': return v.until != null ? `${v.reason} now, until ${when(v.until, base)}` : `${v.reason} anytime`;
       case 'blockedSoon': return `${v.reason} starts at ${nycTime(v.at)}`;
       case 'metered': { const lim = v.hours != null ? `${v.hours}-hr meter` : 'Metered'; return v.until != null ? `${lim} until ${when(v.until, base)}` : lim; }
       case 'limited': { const lim = v.hours != null ? `${v.hours}-hr limit` : 'Time limit'; return v.until != null ? `${lim} until ${when(v.until, base)}` : lim; }
@@ -464,7 +468,7 @@
     return { c:'ok' };
   }
 
-  root.PKEngine = { DAY, BLOCKING, SEVERITY, etNow, dayAt, toDate, title, minutesText, describeAsp, describe, coversBlock,
+  root.PKEngine = { DAY, BLOCKING, SEVERITY, etNow, dayAt, toDate, title, minutesText, daysText, describeAsp, describe, coversBlock,
     nycTime, nycDayTime, when, applies, windows, verdict, verdictLabel, nextMove, hoursUntilRestricted, aspWindows,
     cleaningStatus, statusLabel, appearance };
 })(typeof window !== 'undefined' ? window : globalThis);
