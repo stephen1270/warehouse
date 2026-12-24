@@ -1,6 +1,6 @@
 {
   "name": "NYC ASP · Warehouse",
-  "short_name": "NYC ASP",
+  "short_name": "ASP Web",
   "description": "Every NYC curb colored by alternate side parking and other parking rules.",
   "start_url": "parking.html",
   "scope": "./",
