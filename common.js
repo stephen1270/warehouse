@@ -416,6 +416,7 @@ const WAREHOUSE_DEPTS = {
   'restaurants': { name:'Restaurants', color:'#2f4b3a', role:'the Regular',      line:'Tables kept: dishes, bottles and notes from meals out.' },
   'music':       { name:'Music',       color:'#3e3a6b', role:'the Archivist',    line:'Vinyl and CDs, graded and priced.' },
   'movies':      { name:'Movies',      color:'#1f3b57', role:'the Projectionist',line:'DVDs and Blu-rays, by genre and director.' },
+  'parking':     { name:'NYC ASP',     color:'#3b5f8a', role:'the Alternate-Sider', line:'Curbs colored by the rules, and when to move the car.' },
 };
 
 const WAREHOUSE_FLOORS = [
@@ -424,6 +425,7 @@ const WAREHOUSE_FLOORS = [
   { floor:'The Cellar',    keys:['wine','beer','spirits'] },
   { floor:'The Table',     keys:['restaurants'] },
   { floor:'The Library',   keys:['music','movies'] },
+  { floor:'The Street',    keys:['parking'] },
 ];
 
 // Department emblems: flat, one colour (currentColor) on a 64-unit grid,
@@ -442,6 +444,7 @@ const WAREHOUSE_EMBLEMS = {
   'spirits': '<path d="M10 14h44c0 14-10 20-20 21v13h10v4H20v-4h10V35C20 34 10 28 10 14z"/><circle cx="40" cy="20" r="3" fill="var(--wh-cut,#fbf8f2)"/>',
   'restaurants': '<circle cx="32" cy="34" r="20"/><circle cx="32" cy="34" r="12" fill="var(--wh-cut,#fbf8f2)"/><path d="M6 10v14a4 4 0 0 0 4 4v26M10 10v12M14 10v14a4 4 0 0 1-4 4" stroke="currentColor" stroke-width="2" fill="none"/><path d="M56 10c-4 2-5 8-5 14h5v30" stroke="currentColor" stroke-width="2" fill="none"/>',
   'music': '<circle cx="32" cy="32" r="26"/><circle cx="32" cy="32" r="9" fill="var(--wh-cut,#fbf8f2)"/><circle cx="32" cy="32" r="2"/><path d="M14 32a18 18 0 0 1 18-18" stroke="var(--wh-cut,#fbf8f2)" stroke-width="1.2" fill="none" opacity=".6"/>',
+  'parking': '<rect x="14" y="4" width="36" height="38" rx="4"/><rect x="29" y="42" width="6" height="18"/><path fill-rule="evenodd" d="M25 12h11a9 9 0 0 1 0 18h-5v6h-6zM31 18v6h5a3 3 0 0 0 0-6z" fill="var(--wh-cut,#fbf8f2)"/>',
   'movies': '<rect x="8" y="10" width="48" height="44"/><rect x="18" y="18" width="28" height="28" fill="var(--wh-cut,#fbf8f2)"/><g fill="var(--wh-cut,#fbf8f2)"><rect x="10.5" y="14" width="4" height="5"/><rect x="10.5" y="25" width="4" height="5"/><rect x="10.5" y="36" width="4" height="5"/><rect x="10.5" y="46" width="4" height="5"/><rect x="49.5" y="14" width="4" height="5"/><rect x="49.5" y="25" width="4" height="5"/><rect x="49.5" y="36" width="4" height="5"/><rect x="49.5" y="46" width="4" height="5"/></g>',
 };
 
@@ -564,7 +567,7 @@ function installWarehouseChrome(){
   .wh-foot-in{max-width:1180px;margin:0 auto;padding:72px 24px 40px;}
   .wh-foot .wh-word{color:#fbf8f2;font-size:22px;}
   .wh-foot-tag{font-family:'Cormorant Garamond',Georgia,serif;font-style:italic;font-size:22px;color:#b9ae9c;margin:12px 0 52px;}
-  .wh-floors{display:grid;grid-template-columns:repeat(5,1fr);gap:32px 24px;}
+  .wh-floors{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:32px 24px;}
   .wh-floors h4{margin:0 0 16px;font-size:10px;font-weight:500;letter-spacing:.2em;text-transform:uppercase;color:#8f8576;}
   .wh-floors a{display:flex;align-items:center;gap:10px;color:#e9e2d4;text-decoration:none;font-family:'Cormorant Garamond',Georgia,serif;font-size:21px;line-height:1.6;}
   .wh-floors a svg{width:18px;height:18px;flex:none;--wh-cut:#1d1a16;opacity:.9;}

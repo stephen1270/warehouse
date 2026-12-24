@@ -1,0 +1,15 @@
+{
+  "name": "NYC ASP · Warehouse",
+  "short_name": "NYC ASP",
+  "description": "Every NYC curb colored by alternate side parking and other parking rules.",
+  "start_url": "parking.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fbf8f2",
+  "theme_color": "#fbf8f2",
+  "icons": [
+    { "src": "parking-icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "parking-icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "parking-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

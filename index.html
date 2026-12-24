@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <title>Warehouse — a collection of collections</title>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="A private department store of things collected, tasted, played and kept. Fourteen departments on five floors, open to browse.">
+<meta name="description" content="A private department store of things collected, tasted, played and kept, with a parking map on the side. Fifteen departments on six floors, open to browse.">
 <meta name="theme-color" content="#fbf8f2">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -88,7 +88,8 @@
   .marks a:hover span{color:#fbf8f2;}
   .marks .note{grid-column:span 2;aspect-ratio:2/1;display:flex;align-items:center;justify-content:center;padding:8px 14px;overflow:hidden;
     font-family:var(--hand);font-size:clamp(20px,2.5vw,32px);line-height:1.05;color:var(--mark);text-align:center;transform:rotate(-3deg);}
-  .marks a:nth-child(n+13), .marks .note{border-bottom:none;}
+  .marks .last-row{border-bottom:none;}
+  .marks .note.one{grid-column:span 1;aspect-ratio:1;font-size:clamp(17px,1.9vw,24px);padding:8px;}
   @media (max-width:900px){ .marks{max-width:520px;} }
 
   /* ---------- The playbill ---------- */
@@ -148,11 +149,11 @@
     <div>
       <div class="eyebrow">Brooklyn, New York &middot; Open to browse</div>
       <h1 class="hero-title">Everything worth keeping, <em class="kept" id="keptWell">kept well</em><span class="dot" aria-hidden="true"></span></h1>
-      <p class="hero-dek">A private department store of things collected, tasted, played and kept. <em>Fourteen departments on five floors,</em> each with its own keeper.</p>
+      <p class="hero-dek">A private department store of things collected, tasted, played and kept. <em><span id="deptWords">Fifteen</span> departments on <span id="floorWords">six</span> floors,</em> each with its own keeper.</p>
       <div class="stats">
         <div class="stat"><b id="statTotal">&mdash;</b><span>Things kept</span></div>
-        <div class="stat"><b>14</b><span>Departments</span></div>
-        <div class="stat"><b>5</b><span>Floors</span></div>
+        <div class="stat"><b id="statDepts">15</b><span>Departments</span></div>
+        <div class="stat"><b id="statFloors">6</b><span>Floors</span></div>
       </div>
       <div class="ask voice-search">
         <label class="eyebrow" for="voiceQueryInput">Ask the Warehouse</label>
@@ -193,15 +194,30 @@ const COUNT_PREFIX = {
   'wine':'wine:', 'beer':'beer:', 'spirits':'spirits:', 'restaurants':'entry:e',
   'music':'entry:m-', 'movies':'entry:mv-'
 };
+// Departments whose count comes from somewhere other than the Warehouse
+// kv_store. NYC ASP (parking.html) shows how many block faces the parking map covers,
+// read from its own Supabase project ("Parking Rules").
+const LIVE_COUNT = { 'parking': true };
 (function(){
   const order = WAREHOUSE_FLOORS.flatMap(f => f.keys);
   const marks = order.map(k => {
     const d = WAREHOUSE_DEPTS[k];
     return `<a href="${k}.html" style="--c:${d.color}">${warehouseEmblem(k, '')}<span>${d.name}</span></a>`;
   });
-  // 14 marks in a 4-wide grid leave two cells: a pencilled note fills them.
-  marks.push(`<div class="note">fourteen departments, one keeper</div>`);
-  document.getElementById('marks').innerHTML = marks.join('');
+  // A pencilled note fills whatever cells the last row of the 4-wide grid leaves.
+  const words = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen','twenty'];
+  const spare = (4 - order.length % 4) % 4;
+  if(spare) marks.push(`<div class="note${spare === 1 ? ' one' : ''}" style="grid-column:span ${spare}">${words[order.length] || order.length} departments, one keeper</div>`);
+  const marksEl = document.getElementById('marks');
+  marksEl.innerHTML = marks.join('');
+  const cells = marksEl.children, lastRow = Math.ceil((order.length + spare) / 4);
+  let cell = 0;
+  for(const c of cells){ const row = Math.floor(cell / 4) + 1; if(row === lastRow) c.classList.add('last-row'); cell += c.classList.contains('note') ? spare : 1; }
+  const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
+  document.getElementById('statDepts').textContent = order.length;
+  document.getElementById('statFloors').textContent = WAREHOUSE_FLOORS.length;
+  document.getElementById('deptWords').textContent = cap(words[order.length] || String(order.length));
+  document.getElementById('floorWords').textContent = words[WAREHOUSE_FLOORS.length] || WAREHOUSE_FLOORS.length;
   // A swath of red paint brushed behind "kept well" (shared with the department titles).
   document.getElementById('keptWell').insertAdjacentHTML('afterbegin', warehouseSwath('kept well', 'Home'));
 
@@ -211,7 +227,8 @@ const COUNT_PREFIX = {
       <div class="pb-floor-name"><span class="num">${roman[i]}</span><span class="nm">${f.floor}</span></div>
       <div>${f.keys.map(k => {
         const d = WAREHOUSE_DEPTS[k];
-        return `<a class="pb-row" href="${k}.html" style="--c:${d.color}" data-count="${COUNT_PREFIX[k]}">
+        const countAttr = COUNT_PREFIX[k] ? ` data-count="${COUNT_PREFIX[k]}"` : LIVE_COUNT[k] ? ` data-live="${k}"` : '';
+        return `<a class="pb-row" href="${k}.html" style="--c:${d.color}"${countAttr}>
           ${warehouseEmblem(k, '')}
           <span class="pb-dept">${d.name}</span>
           <span class="pb-leader" aria-hidden="true"></span>
@@ -254,6 +271,24 @@ const COUNT_PREFIX = {
     console.error('Warehouse index: could not load entry counts', err);
   }
 })();
+// Parking's badge: block faces on the map, from the Parking Rules project's
+// public data_health() function. Not added to "Things kept".
+(async function () {
+  const row = document.querySelector('[data-live="parking"]');
+  if (!row) return;
+  try {
+    const r = await fetch('https://kgfqayybrfephvifdscj.supabase.co/rest/v1/rpc/data_health', {
+      method: 'POST',
+      headers: { apikey: 'sb_publishable_cAqTE90_pcZRdGZNC7fRww_qERHFWGa', 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const h = await r.json();
+    if (h && h.segments) row.querySelector('[data-count-badge]').textContent = h.segments.toLocaleString();
+  } catch (err) {
+    console.error('Warehouse index: could not load the parking count', err);
+  }
+})();
 </script>
 <script>
 // Voice/text search across every department. Say or type something like
@@ -278,12 +313,13 @@ const COUNT_PREFIX = {
     pastry: 'pastry.html', pastries: 'pastry.html',
     pie: 'pie.html', pies: 'pie.html',
     music: 'music.html', album: 'music.html', albums: 'music.html', vinyl: 'music.html', record: 'music.html', records: 'music.html',
+    parking: 'parking.html', asp: 'parking.html', nyc: 'parking.html',
     movie: 'movies.html', movies: 'movies.html', film: 'movies.html', films: 'movies.html',
   };
   const FILLER_WORDS = new Set([
     'list', 'lists', 'listed', 'of', 'all', 'show', 'me', 'find', 'search',
     'for', 'had', 'at', 'from', 'in', 'by', 'on', 'the', 'a', 'an', 'with',
-    'give', 'please', 'my', 'any',
+    'give', 'please', 'my', 'any', 'near', 'around',
     ...Object.keys(CATEGORY_MAP),
   ]);
   function stripPunctuation(word) { return word.replace(/^[.,!?;:'"]+|[.,!?;:'"]+$/g, ''); }

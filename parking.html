@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NYC ASP · Warehouse</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="description" content="NYC alternate side parking: curbs colored by what you can do there right now.">
+<meta name="theme-color" content="#fbf8f2">
+<link rel="manifest" href="parking.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NYC ASP">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="parking-icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="parking-icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300;1,400&family=Instrument+Sans:wght@400;500;600&family=Reenie+Beanie&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="common.js"></script>
+<style>
+  /* NYC ASP: the web version of the NYC ASP iPhone app, as a Warehouse
+     department. The masthead, department nav and footer come from
+     common.js like every other page; this page keeps its own styles (as
+     index.html and Pantry do) because a full-height map doesn't fit the
+     catalogue layout in style.css. Talks to the "Parking Rules" Supabase
+     project (not the Warehouse one) with its own client. */
+  :root{
+    --paper:#fbf8f2; --ground:#f3eee4; --ink:#1d1a16; --muted:#6f665b;
+    --line:rgba(29,26,22,.14); --line-strong:rgba(29,26,22,.32);
+    --dept:#3b5f8a;
+    --serif:'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+    --sans:'Instrument Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    --hand:'Reenie Beanie', 'Bradley Hand', cursive;
+    --ease:cubic-bezier(.2,.7,.2,1);
+    --mast-h:96px;
+  }
+  *{box-sizing:border-box;}
+  html{-webkit-text-size-adjust:100%;}
+  body{margin:0;background:var(--ground);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.5;
+    -webkit-font-smoothing:antialiased;}
+  button{font:inherit;color:inherit;}
+  :focus-visible{outline:2px solid var(--dept);outline-offset:2px;}
+
+  .pk{height:calc(100dvh - var(--mast-h));min-height:420px;display:flex;flex-direction:column;}
+  .pk-bar{display:flex;align-items:center;gap:14px;padding:10px 18px;background:var(--paper);border-bottom:1px solid var(--line);position:relative;z-index:1100;}
+  .pk-title{display:flex;align-items:center;gap:10px;flex:none;}
+  .pk-title svg{width:28px;height:28px;}
+  .pk-title h1{margin:0;font-family:var(--serif);font-weight:400;font-size:28px;line-height:1;letter-spacing:-.01em;}
+  .pk-title .role{font-size:10px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);}
+  .pk-title .role em{font-family:var(--serif);font-size:15px;letter-spacing:0;text-transform:none;color:var(--ink);}
+  @media (max-width:760px){ .pk-title .role{display:none;} .pk-title h1{font-size:24px;} }
+
+  .pk-search{flex:1;min-width:0;position:relative;max-width:520px;margin-left:auto;}
+  .pk-search input{width:100%;border:none;border-bottom:1px solid var(--line-strong);background:transparent;font-family:var(--serif);font-style:italic;
+    font-size:19px;padding:6px 2px;color:var(--ink);}
+  .pk-search input:focus{outline:none;border-bottom-color:var(--ink);}
+  .pk-search input::placeholder{color:var(--muted);opacity:.75;}
+  .pk-results{position:absolute;left:0;right:0;top:100%;margin:4px 0 0;padding:0;list-style:none;background:var(--paper);
+    box-shadow:0 0 0 1px var(--line),0 18px 40px -20px rgba(29,26,22,.45);z-index:1200;display:none;}
+  .pk-results.open{display:block;}
+  .pk-results li{padding:10px 12px;cursor:pointer;border-top:1px solid var(--line);font-size:13.5px;}
+  .pk-results li:first-child{border-top:none;}
+  .pk-results li:hover,.pk-results li.on{background:var(--ground);}
+  .pk-results li.msg{cursor:default;color:var(--muted);}
+  .icon-btn{flex:none;width:38px;height:38px;border-radius:50%;border:1px solid var(--line-strong);background:var(--paper);cursor:pointer;
+    display:flex;align-items:center;justify-content:center;}
+  .icon-btn svg{width:17px;height:17px;}
+  .icon-btn:hover{background:var(--ink);color:var(--paper);border-color:var(--ink);}
+
+  .pk-banner{display:none;padding:8px 18px;font-size:12.5px;background:#fff4d6;border-bottom:1px solid #ecd9a0;color:#5b4a12;position:relative;z-index:1050;}
+  .pk-banner.show{display:block;}
+  .pk-banner.off{background:#ece9f7;border-color:#cfc8ea;color:#3a3166;}
+
+  .pk-mapwrap{position:relative;flex:1;min-height:0;}
+  #map{position:absolute;inset:0;background:#efece6;}
+  .leaflet-container{font-family:var(--sans);}
+  .leaflet-control-attribution{font-size:10px;}
+
+  .pk-zoomhint{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:900;background:var(--ink);color:var(--paper);
+    font-size:12px;padding:7px 14px;border-radius:999px;display:none;white-space:nowrap;}
+  .pk-zoomhint.show{display:block;}
+  .pk-loading{position:absolute;top:14px;right:14px;z-index:900;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);
+    background:var(--paper);padding:5px 10px;box-shadow:0 0 0 1px var(--line);display:none;}
+  .pk-loading.show{display:block;}
+
+  .pk-float{position:absolute;right:14px;z-index:900;display:flex;flex-direction:column;gap:8px;bottom:calc(118px + env(safe-area-inset-bottom));}
+  .pk-float .icon-btn{width:44px;height:44px;box-shadow:0 6px 18px -8px rgba(29,26,22,.5);}
+  .pk-float .icon-btn.car{display:none;}
+  .pk-float .icon-btn.car.show{display:flex;}
+
+  .pk-bottom{position:absolute;left:0;right:0;bottom:0;z-index:900;padding:0 14px calc(14px + env(safe-area-inset-bottom));pointer-events:none;
+    display:flex;flex-direction:column;align-items:center;gap:8px;}
+  .pk-legend{pointer-events:auto;background:rgba(251,248,242,.94);box-shadow:0 0 0 1px var(--line);padding:6px 12px;display:flex;flex-wrap:wrap;
+    justify-content:center;gap:4px 14px;font-size:11.5px;max-width:100%;}
+  .pk-legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;}
+  .pk-legend i{display:inline-block;width:18px;height:0;border-top:4px solid;}
+  .pk-legend i.dash{border-top-style:dashed;}
+  .pk-legend i.thin{border-top-width:2px;}
+  .pk-modes{pointer-events:auto;display:flex;background:var(--paper);box-shadow:0 0 0 1px var(--line-strong),0 10px 30px -14px rgba(29,26,22,.55);}
+  .pk-modes button{border:none;background:transparent;padding:10px 18px;font-size:11px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;
+    cursor:pointer;color:var(--muted);border-left:1px solid var(--line);}
+  .pk-modes button:first-child{border-left:none;}
+  .pk-modes button[aria-pressed="true"]{background:var(--ink);color:var(--paper);}
+  @media (max-width:420px){ .pk-modes button{padding:10px 12px;letter-spacing:.1em;} }
+
+  /* curb sheet: bottom sheet on phones, side panel on wide screens */
+  .pk-sheet{position:absolute;z-index:1000;background:var(--paper);box-shadow:0 0 0 1px var(--line),0 -20px 50px -30px rgba(29,26,22,.6);
+    left:0;right:0;bottom:0;max-height:72%;overflow-y:auto;-webkit-overflow-scrolling:touch;transform:translateY(105%);transition:transform .32s var(--ease);
+    padding:0 20px calc(22px + env(safe-area-inset-bottom));}
+  .pk-sheet.open{transform:none;}
+  @media (min-width:900px){
+    .pk-sheet{left:auto;top:0;width:400px;max-height:none;transform:translateX(105%);box-shadow:0 0 0 1px var(--line),-20px 0 50px -30px rgba(29,26,22,.5);}
+    .pk-sheet.open{transform:none;}
+  }
+  .pk-grab{position:sticky;top:0;background:var(--paper);padding:10px 0 6px;display:flex;justify-content:space-between;align-items:center;z-index:2;}
+  .pk-grab .bar{width:40px;height:4px;border-radius:2px;background:var(--line-strong);margin:0 auto;}
+  .pk-close{border:none;background:none;cursor:pointer;font-size:22px;line-height:1;color:var(--muted);padding:4px 6px;}
+  .pk-sheet h2{font-family:var(--serif);font-weight:400;font-size:28px;line-height:1.08;margin:2px 0 4px;letter-spacing:-.01em;}
+  .pk-sheet .sub{font-size:12.5px;color:var(--muted);margin:0 0 14px;}
+  .pk-now{display:flex;gap:12px;align-items:flex-start;padding:14px 0;border-top:1px solid var(--line);}
+  .pk-now .sw{flex:none;width:10px;align-self:stretch;min-height:36px;}
+  .pk-now b{display:block;font-family:var(--serif);font-weight:500;font-size:21px;line-height:1.15;}
+  .pk-now span{display:block;font-size:13px;color:var(--muted);margin-top:2px;}
+  .pk-sec{border-top:1px solid var(--line);padding:14px 0 6px;}
+  .pk-sec h3{margin:0 0 8px;font-size:10.5px;font-weight:500;letter-spacing:.2em;text-transform:uppercase;color:var(--muted);}
+  .pk-sec ul{margin:0;padding:0;list-style:none;}
+  .pk-sec li{padding:5px 0;font-size:13.5px;display:flex;gap:10px;}
+  .pk-sec li .k{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px;}
+  .pk-sec li small{display:block;color:var(--muted);font-size:12px;}
+  .pk-sec li.off{color:var(--muted);text-decoration:line-through;}
+  .pk-sec li.off small{text-decoration:none;}
+  .pk-sign{font-size:12.5px;line-height:1.4;}
+  .pk-sign code{font-size:10.5px;color:var(--muted);margin-right:6px;}
+  .pk-actions{display:flex;gap:10px;flex-wrap:wrap;padding:14px 0 4px;border-top:1px solid var(--line);}
+  .btn{border:1px solid var(--ink);background:var(--ink);color:var(--paper);padding:10px 16px;font-size:11px;font-weight:500;letter-spacing:.16em;
+    text-transform:uppercase;cursor:pointer;}
+  .btn.ghost{background:transparent;color:var(--ink);}
+  .btn:disabled{opacity:.4;cursor:default;}
+  .pk-note{font-size:11.5px;color:var(--muted);margin:14px 0 0;}
+  .pk-form label{display:flex;gap:8px;align-items:flex-start;font-size:13.5px;padding:5px 0;cursor:pointer;}
+  .pk-form textarea{width:100%;min-height:70px;border:1px solid var(--line-strong);background:#fff;padding:8px;font:inherit;font-size:13.5px;margin:8px 0;}
+  .pk-msg{font-size:13px;padding:8px 0;}
+  .pk-msg.err{color:#b3261e;}
+
+  /* settings menu */
+  .pk-menu{position:absolute;right:14px;top:60px;z-index:1300;background:var(--paper);width:300px;max-width:calc(100vw - 28px);
+    box-shadow:0 0 0 1px var(--line),0 24px 50px -24px rgba(29,26,22,.55);padding:14px 16px;display:none;}
+  .pk-menu.open{display:block;}
+  .pk-menu h3{margin:0 0 10px;font-size:10.5px;font-weight:500;letter-spacing:.2em;text-transform:uppercase;color:var(--muted);}
+  .pk-menu label{display:flex;gap:10px;align-items:center;font-size:13.5px;padding:6px 0;cursor:pointer;}
+  .pk-menu .row{padding:8px 0;border-top:1px solid var(--line);font-size:12.5px;}
+  .pk-menu .row:first-of-type{border-top:none;}
+  .pk-menu .linkish{border:none;background:none;padding:0;color:var(--dept);cursor:pointer;text-decoration:underline;font-size:12.5px;}
+  .pk-menu .fine{color:var(--muted);font-size:11.5px;}
+
+  .pk-car-icon{background:var(--ink);color:var(--paper);border-radius:50%;display:flex;align-items:center;justify-content:center;
+    box-shadow:0 0 0 3px var(--paper),0 4px 12px rgba(0,0,0,.35);}
+  .pk-car-icon svg{width:16px;height:16px;}
+  .pk-pin{width:14px;height:14px;border-radius:50%;background:var(--dept);box-shadow:0 0 0 3px var(--paper),0 2px 8px rgba(0,0,0,.35);}
+  .pk-me{width:16px;height:16px;border-radius:50%;background:#1c7ed6;box-shadow:0 0 0 3px #fff,0 0 0 9px rgba(28,126,214,.18);}
+
+  /* Footer from common.js sits below the full-height map. */
+  .wh-foot{margin-top:0;}
+</style>
+</head>
+<body>
+<main class="pk" id="pk">
+  <div class="pk-bar">
+    <a class="pk-title" href="index.html" style="text-decoration:none;color:inherit" aria-label="Warehouse home">
+      <span id="pkEmblem"></span>
+      <div><h1>NYC ASP</h1><div class="role">In which the collector plays <em>the Alternate-Sider</em></div></div>
+    </a>
+    <div class="pk-search">
+      <input type="search" id="pkSearch" placeholder="Find an address&hellip;" autocomplete="off" enterkeyhint="search" aria-label="Find an address">
+      <ul class="pk-results" id="pkResults" role="listbox"></ul>
+    </div>
+    <button class="icon-btn" id="pkMenuBtn" type="button" aria-label="Settings" aria-expanded="false" aria-controls="pkMenu">
+      <svg viewBox="0 0 16 16" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>
+    </button>
+    <div class="pk-menu" id="pkMenu">
+      <h3>Settings</h3>
+      <label><input type="checkbox" id="pkCB"> Color-blind palette (dashed lines for can&rsquo;t park)</label>
+      <div class="row" id="pkHiddenRow"></div>
+      <div class="row" id="pkHealthRow">Checking data&hellip;</div>
+      <div class="row fine">DOT&rsquo;s sign data can lag new or temporary signs. This is a guide; posted signs are what&rsquo;s enforced.</div>
+    </div>
+  </div>
+  <div class="pk-banner" id="pkBanner"></div>
+  <div class="pk-mapwrap">
+    <div id="map" role="application" aria-label="Map of curbs"></div>
+    <div class="pk-zoomhint" id="pkZoomHint">Zoom in to see curbs</div>
+    <div class="pk-zoomhint" id="pkEmptyHint">No curb data for this area yet</div>
+    <div class="pk-loading" id="pkLoading">Loading curbs&hellip;</div>
+    <div class="pk-float">
+      <button class="icon-btn car" id="pkCarBtn" type="button" aria-label="Show my car">
+        <svg viewBox="0 0 16 16" fill="currentColor"><path d="M3.2 6.5 4.4 3.6A1.5 1.5 0 0 1 5.8 2.7h4.4a1.5 1.5 0 0 1 1.4.9l1.2 2.9A1.6 1.6 0 0 1 14 8v3.5a.5.5 0 0 1-.5.5H13v1a1 1 0 0 1-2 0v-1H5v1a1 1 0 0 1-2 0v-1h-.5a.5.5 0 0 1-.5-.5V8a1.6 1.6 0 0 1 1.2-1.5zM4.6 6h6.8l-.9-2.1a.5.5 0 0 0-.5-.3H6a.5.5 0 0 0-.5.3zM4.5 10a1 1 0 1 0 0-2 1 1 0 0 0 0 2zm7 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2z"/></svg>
+      </button>
+      <button class="icon-btn" id="pkLocate" type="button" aria-label="Show where I am">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/><path d="M8 1v2.2M8 12.8V15M1 8h2.2M12.8 8H15"/></svg>
+      </button>
+    </div>
+    <div class="pk-bottom">
+      <div class="pk-legend" id="pkLegend"></div>
+      <div class="pk-modes" role="group" aria-label="Map mode">
+        <button type="button" data-mode="clean" aria-pressed="true">Cleaning</button>
+        <button type="button" data-mode="now" aria-pressed="false">Park now</button>
+        <button type="button" data-mode="until" aria-pressed="false">Good until</button>
+      </div>
+    </div>
+    <aside class="pk-sheet" id="pkSheet" aria-live="polite" aria-label="Curb details"></aside>
+  </div>
+</main>
+
+<script id="pk-engine">
+// ---------------------------------------------------------------------------
+// The rules engine: pure functions, no DOM. Everything is worked out in New
+// York wall-clock time, as minutes counted from today's midnight in
+// America/New_York (so 1440 is tomorrow at midnight), whatever time zone the
+// phone is in.
+//
+// Segment rule format (segments.rules, built by the import-signs function):
+//   k   kind: clean | nopark | nostand | nostop | commercial | reserved | meter | limit
+//   d   days of week, 0 = Sunday
+//   s,e start/end, minutes after midnight (0..1440)
+//   c   share of the block face the sign covers (0..1)
+//   h   hour limit (meters, time limits)
+//   sch school days only (no school calendar on file, so treated as weekdays listed)
+//   sea season as [MMDD start, MMDD end], e.g. [615, 915]
+// Suspensions: holidays/emergencies suspend street cleaning. On "major" days
+// (Christmas, New Year's...) NYC also lifts every rule that isn't in effect
+// seven days a week (meters included).
+// ---------------------------------------------------------------------------
+(function(root){
+  const DAY = 1440;
+  // c is the share of the block face's signs that carry the rule. A no-standing
+  // sign covering a hydrant or bus stop shouldn't paint the whole block red,
+  // so "can't park" rules need half the block; meter and time-limit signs
+  // are spread thinner along a block, so a quarter is enough.
+  const MIN_COVER = 0.5, MIN_COVER_PAY = 0.25;
+  const SOON = 180;          // "starts soon": within 3 hours
+  const HORIZON = 8;         // days to look ahead
+  const BLOCK = new Set(['clean','nopark','nostand','nostop','commercial','reserved']);
+  const DAYN = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+  const etFmt = new Intl.DateTimeFormat('en-US', { timeZone:'America/New_York', year:'numeric', month:'2-digit', day:'2-digit',
+    hour:'2-digit', minute:'2-digit', hourCycle:'h23' });
+  function etNow(date){
+    const p = {}; for(const x of etFmt.formatToParts(date || new Date())) p[x.type] = x.value;
+    const y = +p.year, m = +p.month, d = +p.day;
+    return { y, m, d, min: (+p.hour % 24) * 60 + (+p.minute), dow: new Date(Date.UTC(y, m - 1, d)).getUTCDay() };
+  }
+  function dayAt(base, off){
+    const t = new Date(Date.UTC(base.y, base.m - 1, base.d + off));
+    const y = t.getUTCFullYear(), m = t.getUTCMonth() + 1, d = t.getUTCDate();
+    return { off, y, m, d, dow: t.getUTCDay(), md: m * 100 + d, iso: `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}` };
+  }
+  function inSeason(sea, md){
+    if(!sea || sea.length < 2) return true;
+    const [a, b] = sea;
+    return a <= b ? (md >= a && md <= b) : (md >= a || md <= b);
+  }
+  // Why a rule doesn't apply on a day it would otherwise apply, or null.
+  function suspendedBy(rule, susp){
+    if(!susp) return null;
+    if(rule.k === 'clean') return susp;
+    if(susp.kind === 'major' && (rule.d || []).length < 7) return susp;
+    return null;
+  }
+  // Occurrences of one rule between day offsets [from, to), as minutes from base midnight.
+  function occurrences(rule, base, suspMap, from, to){
+    const out = [];
+    for(let off = from; off < to; off++){
+      const day = dayAt(base, off);
+      if(!(rule.d || []).includes(day.dow) || !inSeason(rule.sea, day.md)) continue;
+      const sus = suspendedBy(rule, suspMap && suspMap[day.iso]);
+      out.push({ start: off * DAY + (rule.s || 0), end: off * DAY + (rule.e == null ? DAY : rule.e), rule, day, suspended: sus });
+    }
+    return out;
+  }
+  function coverNeeded(r){ return (r.k === 'meter' || r.k === 'limit') ? MIN_COVER_PAY : MIN_COVER; }
+  function isPartial(r){ return r.c != null && r.c < coverNeeded(r); }
+  function usable(seg, hiddenClean){
+    return (seg.rules || []).filter(r => !isPartial(r) && !(hiddenClean && r.k === 'clean'));
+  }
+  // Merge back-to-back blocking intervals so "until" reads the real end.
+  function chainEnd(list, t){
+    let end = t, moved = true;
+    while(moved){ moved = false; for(const o of list){ if(o.start <= end && o.end > end){ end = o.end; moved = true; } } }
+    return end;
+  }
+
+  function evaluate(seg, ctx){
+    const now = ctx.now.min, base = ctx.now, susp = ctx.susp || {};
+    const today = dayAt(base, 0);
+    const rules = usable(seg, ctx.hiddenClean);
+    const occ = rules.flatMap(r => occurrences(r, base, susp, -1, HORIZON)).filter(o => !o.suspended);
+    const blocks = occ.filter(o => BLOCK.has(o.rule.k));
+    const activeBlock = blocks.filter(o => o.start <= now && o.end > now);
+    const nextBlock = blocks.filter(o => o.start > now).sort((a, b) => a.start - b.start)[0] || null;
+    const timed = occ.filter(o => (o.rule.k === 'meter' || o.rule.k === 'limit'));
+    const meterNow = timed.find(o => o.rule.k === 'meter' && o.start <= now && o.end > now) || null;
+    const limitNow = timed.find(o => o.rule.k === 'limit' && o.start <= now && o.end > now) || null;
+
+    // Good until: the earliest moment the car has to move.
+    let mustMove = null, mustWhy = null;
+    if(activeBlock.length){ mustMove = now; mustWhy = activeBlock[0].rule; }
+    else {
+      if(nextBlock){ mustMove = nextBlock.start; mustWhy = nextBlock.rule; }
+      for(const o of timed){
+        if(!o.rule.h || o.end <= now) continue;
+        const startCount = Math.max(o.start, now);
+        const deadline = startCount + o.rule.h * 60;
+        if(deadline < o.end && (mustMove == null || deadline < mustMove)){ mustMove = deadline; mustWhy = o.rule; }
+      }
+    }
+    const blockedUntil = activeBlock.length ? chainEnd(blocks, now) : null;
+
+    // Cleaning mode
+    const allClean = (seg.rules || []).filter(r => r.k === 'clean' && !ctx.hiddenClean);
+    const cleanOcc = allClean.flatMap(r => occurrences(r, base, susp, 0, 15));
+    let clean;
+    if(!allClean.length) clean = { cls:'none', text:'No street cleaning signs on file' };
+    else if(susp[today.iso]) clean = { cls:'susp', text:`Alternate side suspended today (${susp[today.iso].reason})`, next: cleanOcc.find(o => !o.suspended && o.start > now) };
+    else {
+      const nowC = cleanOcc.find(o => !o.suspended && o.start <= now && o.end > now);
+      const nextC = cleanOcc.find(o => !o.suspended && o.start > now);
+      if(nowC) clean = { cls:'now', text:`Street cleaning now, until ${fmtClock(nowC.end % DAY)}`, occ: nowC };
+      else if(nextC && nextC.start - now <= SOON) clean = { cls:'soon', text:`Street cleaning at ${fmtClock(nextC.start % DAY)}`, next: nextC };
+      else clean = { cls:'ok', text: nextC ? `Next cleaning ${fmtWhen(nextC.start, base)}` : 'No cleaning in the next two weeks', next: nextC };
+    }
+
+    // Park now mode
+    let park;
+    if(!(seg.rules || []).length) park = { cls:'none', text:'No signs on file for this block' };
+    else if(activeBlock.length) park = { cls:'no', text:`Can't park: ${label(activeBlock[0].rule.k)}`, sub:`Until ${fmtWhen(blockedUntil, base)}` };
+    else if(nextBlock && nextBlock.start - now <= SOON) park = { cls:'soon', text:`${label(nextBlock.rule.k)} at ${fmtClock(nextBlock.start % DAY)}`, sub:'You can park now, but not for long' };
+    else if(meterNow) park = { cls:'meter', text:'Metered parking', sub: meterNow.rule.h ? `${meterNow.rule.h}-hour limit until ${fmtClock(meterNow.end % DAY)}` : `Pay until ${fmtClock(meterNow.end % DAY)}` };
+    else if(limitNow) park = { cls:'limit', text: limitNow.rule.h ? `${limitNow.rule.h}-hour limit` : 'Time limit', sub:`Until ${fmtClock(limitNow.end % DAY)}` };
+    else park = { cls:'free', text:'Free parking now' };
+    // Partial-block restrictions in effect right now get a mention.
+    const partNow = (seg.rules || []).filter(r => isPartial(r) && BLOCK.has(r.k))
+      .flatMap(r => occurrences(r, base, susp, -1, 1)).filter(o => !o.suspended && o.start <= now && o.end > now);
+    if(partNow.length && park.cls !== 'no'){
+      const p = `Part of the block: ${[...new Set(partNow.map(o => label(o.rule.k).toLowerCase()))].join(', ')}`;
+      park.sub = park.sub ? `${park.sub}. ${p}` : p;
+    }
+
+    // Good until mode
+    let until;
+    if(!(seg.rules || []).length) until = { cls:'none', text:'No signs on file' };
+    else if(mustMove === now) until = { cls:'no', text:"Can't park here now" };
+    else if(mustMove == null) until = { cls:'d3', text:`Good for ${HORIZON - 1}+ days` };
+    else {
+      const left = mustMove - now;
+      const cls = left < 360 ? 'h6' : left < DAY ? 'd1' : left < 3 * DAY ? 'd3a' : 'd3';
+      until = { cls, text:`Good until ${fmtWhen(mustMove, base)}`, sub: mustWhy ? `Then: ${label(mustWhy.k)}` : '' , left };
+    }
+
+    return { clean, park, until, mustMove, mustWhy, nextBlock, activeBlock, blockedUntil, meterNow, limitNow,
+      upcomingClean: cleanOcc.filter(o => o.end > now).slice(0, 8) };
+  }
+
+  function label(k){
+    return ({ clean:'Street cleaning', nopark:'No parking', nostand:'No standing', nostop:'No stopping', commercial:'Commercial vehicles only',
+      reserved:'Reserved parking', meter:'Metered parking', limit:'Time limit' })[k] || k;
+  }
+  function fmtClock(min){
+    min = ((min % DAY) + DAY) % DAY;
+    if(min === 0) return 'midnight';
+    if(min === 720) return 'noon';
+    const h = Math.floor(min / 60), m = min % 60, ap = h < 12 ? 'AM' : 'PM', h12 = h % 12 || 12;
+    return m ? `${h12}:${String(m).padStart(2,'0')} ${ap}` : `${h12} ${ap}`;
+  }
+  function fmtRange(s, e){
+    if(s === 0 && (e === DAY || e == null)) return 'anytime';
+    const a = fmtClock(s), b = fmtClock(e);
+    const sameAp = s < 720 === e < 720 && s % 720 && e % 720 && e !== DAY;
+    return sameAp ? `${a.replace(/ (AM|PM)$/, '')}–${b}` : `${a}–${b}`;
+  }
+  function fmtDays(d){
+    d = [...(d || [])].sort();
+    const key = d.join('');
+    if(key === '0123456') return 'Every day';
+    if(key === '12345') return 'Mon–Fri';
+    if(key === '123456') return 'Mon–Sat';
+    if(key === '06') return 'Weekends';
+    if(d.length > 2){
+      let run = true; for(let i = 1; i < d.length; i++) if(d[i] !== d[i-1] + 1) run = false;
+      if(run) return `${DAYN[d[0]]}–${DAYN[d[d.length-1]]}`;
+    }
+    return d.map(x => DAYN[x]).join(d.length === 2 ? ' & ' : ', ');
+  }
+  function fmtMD(md){ return `${MON[Math.floor(md / 100) - 1]} ${md % 100}`; }
+  // "today at 8:30 AM", "tomorrow at 11 AM", "Thu Dec 31 at 8:30 AM"
+  function fmtWhen(t, base){
+    const off = Math.floor(t / DAY), day = dayAt(base, off), clock = fmtClock(t - off * DAY);
+    if(off === 0) return `today at ${clock}`;
+    if(off === 1) return clock === 'midnight' ? 'midnight tonight' : `tomorrow at ${clock}`;
+    if(off === 2 && clock === 'midnight') return 'midnight tomorrow';
+    return `${DAYN[day.dow]} ${MON[day.m - 1]} ${day.d} at ${clock}`;
+  }
+  function describeRule(r){
+    const parts = [label(r.k)];
+    if(r.h) parts[0] += ` (${r.h}-hour limit)`;
+    let when = `${fmtDays(r.d)}, ${fmtRange(r.s || 0, r.e == null ? DAY : r.e)}`;
+    if(r.sch) when += ', school days';
+    if(r.sea) when += `, ${fmtMD(r.sea[0])} to ${fmtMD(r.sea[1])}`;
+    return { title: parts[0], when, partial: isPartial(r) };
+  }
+  function titleCase(s){
+    return String(s || '').toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase()).replace(/\b(\d+)(St|Nd|Rd|Th)\b/g, (m, n, x) => n + x.toLowerCase());
+  }
+
+  root.PKEngine = { DAY, MIN_COVER, BLOCK, etNow, dayAt, inSeason, occurrences, evaluate, label, fmtClock, fmtRange, fmtDays, fmtWhen, describeRule, titleCase };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+
+<script>
+(function(){
+  'use strict';
+  const E = window.PKEngine;
+  const PK_URL = 'https://kgfqayybrfephvifdscj.supabase.co';
+  const PK_KEY = 'sb_publishable_cAqTE90_pcZRdGZNC7fRww_qERHFWGa';
+  const MIN_ZOOM = 15;
+  const CELL_W = 0.01, CELL_H = 0.0075;        // ~840 m squares
+  const CELL_TTL = 12 * 3600e3;                 // refetch a block's signs after 12 hours
+  const HOME = { lat:40.6895, lng:-73.9740, z:16 }; // Fort Greene
+  const LS = { view:'pk:view', mode:'pk:mode', cb:'pk:cb', car:'pk:car', hidden:'pk:hiddenClean' };
+
+  const el = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+  const lsGet = (k, d) => { try{ const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } };
+  const lsSet = (k, v) => { try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} };
+
+  // ---------- palettes ----------
+  const PAL = {
+    std: { no:'#d1342b', soon:'#ef8a17', ok:'#2f9e44', susp:'#1c7ed6', none:'#9a9187', meter:'#7b3fb0', limit:'#e0b416',
+           h6:'#ef8a17', d1:'#e0b416', d3a:'#8cc152', d3:'#2f9e44' },
+    cb:  { no:'#D55E00', soon:'#E69F00', ok:'#009E73', susp:'#0072B2', none:'#999999', meter:'#CC79A7', limit:'#F0E442',
+           h6:'#E69F00', d1:'#F0E442', d3a:'#56B4E9', d3:'#009E73' },
+  };
+  const MODE_KEY = {
+    clean: { now:'no', soon:'soon', ok:'ok', susp:'susp', none:'none' },
+    now:   { no:'no', soon:'soon', meter:'meter', limit:'limit', free:'ok', none:'none' },
+    until: { no:'no', h6:'h6', d1:'d1', d3a:'d3a', d3:'d3', none:'none' },
+  };
+  const LEGEND = {
+    clean: [['no','Cleaning now'],['soon','Within 3 hours'],['ok','OK'],['susp','Suspended today'],['none','No signs']],
+    now:   [['no',"Can't park"],['soon','Starts soon'],['meter','Metered'],['limit','Time limit'],['ok','Free']],
+    until: [['no',"Can't park"],['h6','Under 6 h'],['d1','Under a day'],['d3a','1–3 days'],['d3','3+ days']],
+  };
+
+  const state = {
+    mode: lsGet(LS.mode, 'clean'), cb: !!lsGet(LS.cb, false),
+    hidden: new Set(lsGet(LS.hidden, [])), car: lsGet(LS.car, null),
+    segs: new Map(), layers: new Map(), cells: new Map(), susp: {}, selected: null, offline: false, health: null,
+  };
+
+  const client = window.supabase && window.supabase.createClient
+    ? window.supabase.createClient(PK_URL, PK_KEY, { auth:{ persistSession:false, autoRefreshToken:false, detectSessionInUrl:false } })
+    : null;
+  async function rpc(fn, args){
+    if(!client) throw new Error('Supabase library did not load');
+    const { data, error } = await client.rpc(fn, args || {});
+    if(error) throw error;
+    return data;
+  }
+
+  // ---------- IndexedDB cache for blocks already viewed (offline use) ----------
+  const idb = (() => {
+    let dbp = null;
+    function open(){
+      if(dbp) return dbp;
+      dbp = new Promise((res, rej) => {
+        if(!('indexedDB' in window)) return rej(new Error('no indexedDB'));
+        const r = indexedDB.open('pk-cache', 1);
+        r.onupgradeneeded = () => r.result.createObjectStore('cells');
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+      });
+      return dbp;
+    }
+    return {
+      async get(k){ try{ const db = await open(); return await new Promise(res => { const q = db.transaction('cells').objectStore('cells').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); }catch(e){ return null; } },
+      async set(k, v){ try{ const db = await open(); db.transaction('cells', 'readwrite').objectStore('cells').put(v, k); }catch(e){} },
+    };
+  })();
+
+  // ---------- layout: map fills the screen under the shared masthead ----------
+  function fitToMast(){
+    const m = document.querySelector('.wh-mast');
+    document.documentElement.style.setProperty('--mast-h', (m ? m.offsetHeight : 0) + 'px');
+    if(map) map.invalidateSize();
+  }
+  el('pkEmblem').innerHTML = typeof warehouseEmblem === 'function' ? warehouseEmblem('parking', '') : '';
+
+  // ---------- map ----------
+  const saved = lsGet(LS.view, null);
+  const map = L.map('map', { zoomControl:false, preferCanvas:true })
+    .setView(saved ? [saved.lat, saved.lng] : [HOME.lat, HOME.lng], saved ? saved.z : HOME.z);
+  L.control.zoom({ position:'topleft' }).addTo(map);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+    maxZoom: 20, subdomains:'abcd',
+    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  }).addTo(map);
+  const renderer = L.canvas({ tolerance: 10, padding: 0.3 });
+  const carLayer = L.layerGroup().addTo(map);
+  const pinLayer = L.layerGroup().addTo(map);
+  const meLayer = L.layerGroup().addTo(map);
+  if(typeof ResizeObserver !== 'undefined'){
+    const ro = new ResizeObserver(fitToMast);
+    const watch = () => { const m = document.querySelector('.wh-mast'); if(m) ro.observe(m); fitToMast(); };
+    if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
+  } else { window.addEventListener('load', fitToMast); }
+  window.addEventListener('resize', fitToMast);
+
+  function ctx(){ return { now: E.etNow(), susp: state.susp, hiddenClean:false }; }
+  function weight(){ const z = map.getZoom(); return z >= 18 ? 7 : z >= 17 ? 5.5 : z >= 16 ? 4.2 : 3.2; }
+  function styleFor(seg, c){
+    const ev = E.evaluate(seg, { now:c.now, susp:c.susp, hiddenClean: state.hidden.has(seg.id) });
+    const sub = state.mode === 'clean' ? ev.clean : state.mode === 'now' ? ev.park : ev.until;
+    const key = MODE_KEY[state.mode][sub.cls] || 'none';
+    const pal = state.cb ? PAL.cb : PAL.std;
+    const w = weight();
+    const none = key === 'none';
+    return { color: pal[key], weight: none ? Math.max(1.5, w * 0.45) : w, opacity: none ? 0.7 : 0.95,
+      dashArray: state.cb && key === 'no' ? `${w * 1.6} ${w * 1.1}` : null, lineCap: state.cb && key === 'no' ? 'butt' : 'round' };
+  }
+  function restyleAll(){
+    const c = ctx();
+    for(const [id, layer] of state.layers) layer.setStyle(styleFor(state.segs.get(id), c));
+    renderLegend();
+    if(state.selected) renderSheet(state.selected, true);
+  }
+  function addSegments(rows){
+    const c = ctx();
+    for(const r of rows){
+      if(state.layers.has(r.id)) { state.segs.set(r.id, Object.assign(state.segs.get(r.id), r)); continue; }
+      let g; try{ g = typeof r.geojson === 'string' ? JSON.parse(r.geojson) : r.geojson; }catch(e){ continue; }
+      if(!g || !g.coordinates) continue;
+      const lines = g.type === 'MultiLineString' ? g.coordinates : g.type === 'LineString' ? [g.coordinates] : null;
+      if(!lines) continue;
+      const seg = { id:r.id, on_street:r.on_street, from_street:r.from_street, to_street:r.to_street, side:r.side, borough:r.borough,
+        asp_rules:r.asp_rules || [], rules:r.rules || [] };
+      state.segs.set(r.id, seg);
+      const layer = L.polyline(lines.map(l => l.map(([x, y]) => [y, x])), Object.assign({ renderer, interactive:true, bubblingMouseEvents:false }, styleFor(seg, c)));
+      layer.on('click', ev => openSegment(r.id, ev.latlng));
+      layer.addTo(map);
+      state.layers.set(r.id, layer);
+    }
+  }
+
+  // ---------- loading curbs by grid cell ----------
+  let loadSeq = 0;
+  function cellsInView(){
+    const b = map.getBounds().pad(0.15), out = [];
+    for(let i = Math.floor(b.getWest() / CELL_W); i <= Math.floor(b.getEast() / CELL_W); i++)
+      for(let j = Math.floor(b.getSouth() / CELL_H); j <= Math.floor(b.getNorth() / CELL_H); j++) out.push(`${i}:${j}`);
+    return out;
+  }
+  async function loadCell(key){
+    const known = state.cells.get(key);
+    if(known && (known.fresh || known.pending)) return known.pending;
+    const [i, j] = key.split(':').map(Number);
+    const job = (async () => {
+      const cached = await idb.get(key);
+      if(cached && cached.rows){ addSegments(cached.rows); }
+      if(cached && Date.now() - cached.t < CELL_TTL){ state.cells.set(key, { fresh:true }); return; }
+      try{
+        const rows = await rpc('segments_in_bbox', { min_lng: i * CELL_W, min_lat: j * CELL_H, max_lng: (i + 1) * CELL_W, max_lat: (j + 1) * CELL_H, max_rows: 4000 });
+        addSegments(rows || []);
+        idb.set(key, { t: Date.now(), rows: rows || [] });
+        state.cells.set(key, { fresh:true });
+        setOffline(false);
+      }catch(e){
+        console.warn('NYC ASP: could not load curbs', e);
+        state.cells.set(key, { fresh:false, failedAt: Date.now() });
+        setOffline(true, cached ? cached.t : null);
+      }
+    })();
+    state.cells.set(key, { pending: job });
+    return job;
+  }
+  async function loadView(){
+    const z = map.getZoom();
+    el('pkZoomHint').classList.toggle('show', z < MIN_ZOOM);
+    lsSet(LS.view, { lat: map.getCenter().lat, lng: map.getCenter().lng, z });
+    if(z < MIN_ZOOM) return;
+    const seq = ++loadSeq;
+    const keys = cellsInView().filter(k => { const c = state.cells.get(k); return !(c && c.fresh) && !(c && c.failedAt && Date.now() - c.failedAt < 30e3); });
+    if(!keys.length){ emptyCheck(); return; }
+    el('pkLoading').classList.add('show');
+    await Promise.all(keys.map(loadCell));
+    if(seq === loadSeq){ el('pkLoading').classList.remove('show'); emptyCheck(); }
+  }
+  // Say so when the visible area has no curbs at all (the backend may not
+  // cover every borough), rather than showing a bare map.
+  function emptyCheck(){
+    const b = map.getBounds(), z = map.getZoom();
+    let any = false;
+    if(z >= MIN_ZOOM) for(const layer of state.layers.values()){ if(b.intersects(layer.getBounds())){ any = true; break; } }
+    el('pkEmptyHint').classList.toggle('show', z >= MIN_ZOOM && !any && !state.offline);
+  }
+  let moveTimer = null;
+  map.on('moveend', () => { clearTimeout(moveTimer); el('pkEmptyHint').classList.remove('show'); moveTimer = setTimeout(loadView, 250); });
+  map.on('zoomend', () => { const c = ctx(); for(const [id, layer] of state.layers) layer.setStyle(styleFor(state.segs.get(id), c)); });
+
+  // ---------- banners: offline / stale data ----------
+  let staleText = '';
+  function setOffline(off, cachedAt){
+    state.offline = off;
+    renderBanner(off ? `Can't reach the parking data right now.${cachedAt ? ` Showing blocks saved ${ago(cachedAt)}.` : ''}` : null);
+  }
+  function renderBanner(offText){
+    const b = el('pkBanner');
+    const text = offText || staleText;
+    b.textContent = text || '';
+    b.classList.toggle('show', !!text);
+    b.classList.toggle('off', !!offText);
+  }
+  function ago(t){
+    const s = (Date.now() - new Date(t).getTime()) / 1000;
+    if(s < 90) return 'just now';
+    if(s < 5400) return `${Math.round(s / 60)} minutes ago`;
+    if(s < 129600) return `${Math.round(s / 3600)} hours ago`;
+    return `${Math.round(s / 86400)} days ago`;
+  }
+  async function loadHealth(){
+    try{
+      const h = await rpc('data_health');
+      state.health = h;
+      const notes = [];
+      const imp = h && h.last_import_ok ? Date.now() - new Date(h.last_import_ok).getTime() : Infinity;
+      const sus = h && h.last_suspension_sync ? Date.now() - new Date(h.last_suspension_sync).getTime() : Infinity;
+      if(imp > 36 * 3600e3) notes.push(`Sign data was last updated ${h.last_import_ok ? ago(h.last_import_ok) : 'a while ago'}`);
+      if(sus > 12 * 3600e3) notes.push(`Holiday and snow-day suspensions were last checked ${h.last_suspension_sync ? ago(h.last_suspension_sync) : 'a while ago'}`);
+      staleText = notes.length ? notes.join('. ') + '. Check the posted signs.' : '';
+      if(!state.offline) renderBanner(null);
+      el('pkHealthRow').innerHTML = `Signs updated ${h.last_import_ok ? esc(ago(h.last_import_ok)) : 'unknown'}.<br>Suspensions checked ${h.last_suspension_sync ? esc(ago(h.last_suspension_sync)) : 'unknown'}.<br><span class="fine">${(h.segments || 0).toLocaleString()} block faces in the parking data.</span>`;
+    }catch(e){
+      el('pkHealthRow').textContent = "Couldn't check how fresh the data is.";
+    }
+  }
+  async function loadSuspensions(){
+    const t = E.etNow(), a = E.dayAt(t, -1).iso, b = E.dayAt(t, 16).iso;
+    try{
+      const rows = await rpc('suspensions_between', { p_from: a, p_to: b });
+      const m = {}; for(const r of rows || []) m[r.day] = { kind: r.kind, reason: r.reason };
+      state.susp = m; lsSet('pk:susp', { t: Date.now(), m });
+    }catch(e){
+      const c = lsGet('pk:susp', null); if(c) state.susp = c.m;
+    }
+    restyleAll();
+  }
+
+  // ---------- legend + modes ----------
+  function renderLegend(){
+    const pal = state.cb ? PAL.cb : PAL.std;
+    el('pkLegend').innerHTML = LEGEND[state.mode].map(([k, t]) =>
+      `<span><i class="${state.cb && k === 'no' ? 'dash' : ''}${k === 'none' ? ' thin' : ''}" style="border-top-color:${pal[k]}"></i>${t}</span>`).join('');
+    document.querySelectorAll('.pk-modes button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === state.mode)));
+  }
+  document.querySelectorAll('.pk-modes button').forEach(b => b.addEventListener('click', () => {
+    state.mode = b.dataset.mode; lsSet(LS.mode, state.mode); restyleAll();
+  }));
+  el('pkCB').checked = state.cb;
+  el('pkCB').addEventListener('change', e => { state.cb = e.target.checked; lsSet(LS.cb, state.cb); restyleAll(); });
+
+  // ---------- curb sheet ----------
+  const SIDE = { N:'north side', S:'south side', E:'east side', W:'west side' };
+  function blockName(s){
+    const on = E.titleCase(s.on_street), from = E.titleCase(s.from_street), to = E.titleCase(s.to_street);
+    return { on, between: from && to ? `${from} to ${to}` : (from || to || ''), side: SIDE[s.side] || '' };
+  }
+  function swatch(cls, kind){
+    const pal = state.cb ? PAL.cb : PAL.std;
+    return pal[MODE_KEY[kind][cls] || 'none'];
+  }
+  async function openSegment(id, latlng){
+    state.selected = { id, latlng, detail:null, view:'info' };
+    pinLayer.clearLayers();
+    renderSheet(state.selected);
+    try{
+      const rows = await rpc('segment_detail', { p_id: id });
+      if(state.selected && state.selected.id === id){ state.selected.detail = (rows && rows[0]) || null; renderSheet(state.selected, true); }
+    }catch(e){
+      if(state.selected && state.selected.id === id){ state.selected.detailError = true; renderSheet(state.selected, true); }
+    }
+  }
+  function renderSheet(sel, keepScroll){
+    const sheet = el('pkSheet');
+    const seg = state.segs.get(sel.id);
+    if(!seg){ closeSheet(); return; }
+    const scroll = sheet.scrollTop;
+    const c = ctx();
+    const hidden = state.hidden.has(seg.id);
+    const ev = E.evaluate(seg, { now:c.now, susp:c.susp, hiddenClean: hidden });
+    const nm = blockName(seg);
+    const isCar = state.car && state.car.segId === seg.id;
+    let html = `<div class="pk-grab"><span></span><span class="bar"></span><button class="pk-close" type="button" data-act="close" aria-label="Close">&times;</button></div>
+      <h2>${esc(nm.on)}</h2><p class="sub">${esc(nm.between)}${nm.side ? ` &middot; ${esc(nm.side)}` : ''}${seg.borough ? ` &middot; ${esc(seg.borough)}` : ''}</p>`;
+
+    if(sel.view === 'report'){ sheet.innerHTML = html + reportForm(seg, hidden); bindSheet(sel); return; }
+
+    html += `<div class="pk-now"><span class="sw" style="background:${swatch(ev.park.cls,'now')}"></span><div><b>${esc(ev.park.text)}</b>${ev.park.sub ? `<span>${esc(ev.park.sub)}</span>` : ''}</div></div>`;
+    html += `<div class="pk-now"><span class="sw" style="background:${swatch(ev.until.cls,'until')}"></span><div><b>${esc(ev.until.text)}</b>${ev.until.sub ? `<span>${esc(ev.until.sub)}</span>` : ''}</div></div>`;
+    if(hidden) html += `<p class="pk-note">You hid this block&rsquo;s cleaning rules on this device. <button class="linkish" data-act="unhide" style="border:none;background:none;padding:0;color:var(--dept);text-decoration:underline;cursor:pointer;font-size:inherit">Show them again</button></p>`;
+
+    // every rule on the block
+    const rules = [...(seg.rules || [])].sort((a, b) => (b.c || 1) - (a.c || 1));
+    if(rules.length){
+      html += `<div class="pk-sec"><h3>Rules on this block</h3><ul>${rules.map(r => {
+        const d = E.describeRule(r);
+        const dim = hidden && r.k === 'clean';
+        return `<li class="${dim ? 'off' : ''}"><span class="k" style="background:${E.BLOCK.has(r.k) ? (state.cb ? PAL.cb.no : PAL.std.no) : r.k === 'meter' ? (state.cb ? PAL.cb.meter : PAL.std.meter) : (state.cb ? PAL.cb.limit : PAL.std.limit)}"></span>
+          <div>${esc(d.title)}<small>${esc(d.when)}${d.partial ? ' &middot; part of the block' : ''}</small></div></li>`;
+      }).join('')}</ul></div>`;
+    }
+    // upcoming cleanings
+    if(ev.upcomingClean.length){
+      html += `<div class="pk-sec"><h3>Upcoming cleanings</h3><ul>${ev.upcomingClean.map(o =>
+        `<li class="${o.suspended ? 'off' : ''}"><div>${esc(cap(E.fmtWhen(o.start, c.now)))}&ndash;${esc(E.fmtClock(o.end % E.DAY))}${o.suspended ? `<small>Suspended: ${esc(o.suspended.reason)}</small>` : ''}</div></li>`).join('')}</ul></div>`;
+    }
+    // signs
+    const d = sel.detail;
+    html += `<div class="pk-sec"><h3>DOT signs</h3>`;
+    if(d && Array.isArray(d.signs) && d.signs.length){
+      const seen = new Set();
+      html += `<ul>${d.signs.filter(s => { const k = (s.code || '') + '|' + (s.text || ''); if(seen.has(k)) return false; seen.add(k); return true; })
+        .map(s => `<li class="pk-sign"><div><code>${esc(s.code || '')}</code>${esc(s.text || '')}</div></li>`).join('')}</ul>`;
+      if(d.updated_at) html += `<p class="pk-note">From DOT&rsquo;s sign list, updated ${esc(ago(d.updated_at))}.</p>`;
+    } else if(sel.detailError) html += `<p class="pk-note">Couldn&rsquo;t load the signs for this block.</p>`;
+    else if(d) html += `<p class="pk-note">No signs listed.</p>`;
+    else html += `<p class="pk-note">Loading signs&hellip;</p>`;
+    html += `</div>`;
+
+    html += `<div class="pk-actions">
+      ${isCar ? `<button class="btn ghost" type="button" data-act="unpark">Clear my car</button>` : `<button class="btn" type="button" data-act="park" ${ev.mustMove === c.now.min ? 'disabled' : ''}>Park here</button>`}
+      <button class="btn ghost" type="button" data-act="report">Signs here don&rsquo;t match?</button>
+    </div>`;
+    if(isCar) html += `<p class="pk-note">Your car is parked here since ${esc(new Date(state.car.at).toLocaleString([], { weekday:'short', hour:'numeric', minute:'2-digit' }))}.</p>`;
+    sheet.innerHTML = html;
+    sheet.classList.add('open');
+    if(keepScroll) sheet.scrollTop = scroll; else sheet.scrollTop = 0;
+    bindSheet(sel);
+  }
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  function reportForm(seg, hidden){
+    return `<form class="pk-form" id="pkReport">
+      <div class="pk-sec"><h3>What&rsquo;s different on the street?</h3>
+        <label><input type="radio" name="kind" value="no_cleaning_sign" required> There&rsquo;s no street cleaning sign here</label>
+        <label><input type="radio" name="kind" value="different_times"> The cleaning days or times are different</label>
+        <label><input type="radio" name="kind" value="other_rule"> Another rule is wrong or missing</label>
+        <label><input type="radio" name="kind" value="other"> Something else</label>
+        <textarea name="note" maxlength="500" placeholder="What does the sign say? (optional)"></textarea>
+        <label><input type="checkbox" name="hide" ${hidden ? 'checked' : ''}> Hide this block&rsquo;s cleaning rules on this device</label>
+      </div>
+      <div class="pk-msg" id="pkReportMsg"></div>
+      <div class="pk-actions"><button class="btn" type="submit">Send report</button><button class="btn ghost" type="button" data-act="back">Cancel</button></div>
+      <p class="pk-note">Reports go to the parking database so the block can be checked. Nothing about you is sent.</p>
+    </form>`;
+  }
+  function bindSheet(sel){
+    const sheet = el('pkSheet');
+    sheet.classList.add('open');
+    sheet.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+      const a = b.dataset.act, seg = state.segs.get(sel.id);
+      if(a === 'close') closeSheet();
+      else if(a === 'report'){ sel.view = 'report'; renderSheet(sel); }
+      else if(a === 'back'){ sel.view = 'info'; renderSheet(sel); }
+      else if(a === 'park') parkHere(seg, sel.latlng);
+      else if(a === 'unpark') clearCar();
+      else if(a === 'unhide'){ setHidden(seg.id, false); }
+    }));
+    const form = el('pkReport');
+    if(form) form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const seg = state.segs.get(sel.id), f = new FormData(form), msg = el('pkReportMsg');
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true; msg.className = 'pk-msg'; msg.textContent = 'Sending…';
+      setHidden(seg.id, !!f.get('hide'), true);
+      try{
+        if(!client) throw new Error('offline');
+        const { error } = await client.from('block_reports').insert({ segment_id: seg.id, on_street: seg.on_street, from_street: seg.from_street,
+          to_street: seg.to_street, side: seg.side, borough: seg.borough, kind: String(f.get('kind') || 'other'), note: String(f.get('note') || '').slice(0, 500) || null });
+        if(error) throw error;
+        msg.textContent = 'Thanks. The report was sent.';
+        setTimeout(() => { if(state.selected === sel){ sel.view = 'info'; renderSheet(sel); } }, 1400);
+      }catch(err){
+        console.warn('NYC ASP: report failed', err);
+        msg.className = 'pk-msg err'; msg.textContent = "Couldn't send the report. Try again when you're online.";
+        btn.disabled = false;
+      }
+    });
+  }
+  function closeSheet(){ el('pkSheet').classList.remove('open'); state.selected = null; pinLayer.clearLayers(); }
+  map.on('click', () => { if(state.selected) closeSheet(); el('pkMenu').classList.remove('open'); });
+
+  function setHidden(id, on, quiet){
+    if(on) state.hidden.add(id); else state.hidden.delete(id);
+    lsSet(LS.hidden, [...state.hidden]);
+    const layer = state.layers.get(id); if(layer) layer.setStyle(styleFor(state.segs.get(id), ctx()));
+    renderHiddenRow();
+    if(!quiet && state.selected) renderSheet(state.selected, true);
+  }
+  function renderHiddenRow(){
+    const n = state.hidden.size;
+    el('pkHiddenRow').innerHTML = n ? `${n} block${n === 1 ? '' : 's'} with cleaning rules hidden on this device. <button class="linkish" type="button" id="pkUnhideAll">Show all</button>`
+      : '<span class="fine">No blocks hidden. &ldquo;Signs here don&rsquo;t match?&rdquo; can hide a block&rsquo;s cleaning rules on this device.</span>';
+    const b = el('pkUnhideAll'); if(b) b.addEventListener('click', () => { const ids = [...state.hidden]; state.hidden.clear(); lsSet(LS.hidden, []); ids.forEach(id => { const l = state.layers.get(id); if(l) l.setStyle(styleFor(state.segs.get(id), ctx())); }); renderHiddenRow(); });
+  }
+
+  // ---------- Park here (saved in this browser) ----------
+  const carIcon = L.divIcon({ className:'', iconSize:[30,30], iconAnchor:[15,15],
+    html:`<div class="pk-car-icon" style="width:30px;height:30px">${el('pkCarBtn').innerHTML}</div>` });
+  function parkHere(seg, latlng){
+    const layer = state.layers.get(seg.id);
+    const ll = latlng || (layer ? layer.getCenter() : null);
+    if(!ll) return;
+    state.car = { segId: seg.id, lat: ll.lat, lng: ll.lng, at: new Date().toISOString(), seg: { id:seg.id, on_street:seg.on_street, from_street:seg.from_street,
+      to_street:seg.to_street, side:seg.side, borough:seg.borough, rules:seg.rules, asp_rules:seg.asp_rules } };
+    lsSet(LS.car, state.car);
+    drawCar(); renderSheet(state.selected, true);
+  }
+  function clearCar(){ state.car = null; try{ localStorage.removeItem(LS.car); }catch(e){} drawCar(); if(state.selected) renderSheet(state.selected, true); }
+  function drawCar(){
+    carLayer.clearLayers();
+    el('pkCarBtn').classList.toggle('show', !!state.car);
+    if(!state.car) return;
+    const m = L.marker([state.car.lat, state.car.lng], { icon: carIcon, keyboard:false, zIndexOffset:1000 }).addTo(carLayer);
+    m.on('click', showCar);
+  }
+  function showCar(){
+    if(!state.car) return;
+    // Not loaded yet (or offline): use the copy saved with the car; the real
+    // block replaces it when its area loads.
+    if(!state.segs.has(state.car.segId) && state.car.seg) state.segs.set(state.car.segId, Object.assign({}, state.car.seg));
+    map.setView([state.car.lat, state.car.lng], Math.max(map.getZoom(), 17));
+    openSegment(state.car.segId, L.latLng(state.car.lat, state.car.lng));
+  }
+  el('pkCarBtn').addEventListener('click', showCar);
+
+  // ---------- where am I ----------
+  el('pkLocate').addEventListener('click', () => {
+    if(!navigator.geolocation){ renderBanner("This browser can't share your location."); return; }
+    navigator.geolocation.getCurrentPosition(p => {
+      const ll = [p.coords.latitude, p.coords.longitude];
+      meLayer.clearLayers();
+      L.marker(ll, { icon: L.divIcon({ className:'', html:'<div class="pk-me"></div>', iconSize:[16,16], iconAnchor:[8,8] }), interactive:false }).addTo(meLayer);
+      map.setView(ll, Math.max(map.getZoom(), 17));
+    }, err => {
+      renderBanner(err.code === 1 ? 'Location is off for this site. Turn it on in Settings > Safari > Location (or your browser settings).' : "Couldn't find your location.");
+      setTimeout(() => renderBanner(null), 6000);
+    }, { enableHighAccuracy:true, timeout:10000, maximumAge:30000 });
+  });
+
+  // ---------- address search (NYC GeoSearch, falling back to OpenStreetMap) ----------
+  const input = el('pkSearch'), list = el('pkResults');
+  let searchTimer = null, searchSeq = 0, results = [], active = -1;
+  async function geocode(text){
+    try{
+      const r = await fetch(`https://geosearch.planninglabs.nyc/v2/autocomplete?text=${encodeURIComponent(text)}`);
+      if(!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      const out = (j.features || []).slice(0, 6).map(f => ({ label: f.properties.label, lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0] }));
+      if(out.length) return out;
+    }catch(e){ console.warn('NYC ASP: NYC GeoSearch failed, trying OpenStreetMap', e); }
+    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&countrycodes=us&bounded=1&viewbox=-74.26,40.92,-73.69,40.49&q=${encodeURIComponent(text)}`, { headers:{ 'Accept':'application/json' } });
+    const j = await r.json();
+    return (j || []).map(x => ({ label: x.display_name.replace(/, United States$/, ''), lat: +x.lat, lng: +x.lon }));
+  }
+  function showResults(items, msg){
+    results = items || []; active = -1;
+    list.innerHTML = msg ? `<li class="msg">${esc(msg)}</li>` : results.map((r, i) => `<li role="option" data-i="${i}">${esc(r.label)}</li>`).join('');
+    list.classList.toggle('open', !!(msg || results.length));
+    list.querySelectorAll('li[data-i]').forEach(li => li.addEventListener('mousedown', e => { e.preventDefault(); pick(results[+li.dataset.i]); }));
+  }
+  function pick(r){
+    if(!r) return;
+    input.value = r.label; list.classList.remove('open'); input.blur();
+    pinLayer.clearLayers();
+    L.marker([r.lat, r.lng], { icon: L.divIcon({ className:'', html:'<div class="pk-pin"></div>', iconSize:[14,14], iconAnchor:[7,7] }), interactive:false }).addTo(pinLayer);
+    map.setView([r.lat, r.lng], 17);
+  }
+  async function runSearch(text, autoPick){
+    text = text.trim();
+    if(text.length < 3){ showResults([]); return; }
+    const seq = ++searchSeq;
+    try{
+      const items = await geocode(text);
+      if(seq !== searchSeq) return;
+      if(autoPick && items[0]) return pick(items[0]);
+      showResults(items, items.length ? null : 'No matching address');
+    }catch(e){ if(seq === searchSeq) showResults([], "Search isn't working right now"); }
+  }
+  input.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(input.value), 300); });
+  input.addEventListener('keydown', e => {
+    if(e.key === 'ArrowDown' || e.key === 'ArrowUp'){
+      e.preventDefault(); if(!results.length) return;
+      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+      list.querySelectorAll('li[data-i]').forEach((li, i) => li.classList.toggle('on', i === active));
+    } else if(e.key === 'Enter'){ e.preventDefault(); if(active >= 0) pick(results[active]); else if(results[0]) pick(results[0]); else runSearch(input.value, true); }
+    else if(e.key === 'Escape'){ list.classList.remove('open'); }
+  });
+  input.addEventListener('blur', () => setTimeout(() => list.classList.remove('open'), 150));
+
+  // ---------- settings menu ----------
+  el('pkMenuBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    const open = !el('pkMenu').classList.contains('open');
+    el('pkMenu').classList.toggle('open', open); el('pkMenuBtn').setAttribute('aria-expanded', String(open));
+  });
+  document.addEventListener('click', e => { if(!e.target.closest('.pk-menu') && !e.target.closest('#pkMenuBtn')) el('pkMenu').classList.remove('open'); });
+
+  // ---------- start ----------
+  renderLegend(); renderHiddenRow(); drawCar();
+  loadSuspensions(); loadHealth(); loadView();
+  // Search handed over from the Warehouse home page ("parking near 120 DeKalb Ave").
+  const q = new URLSearchParams(location.search).get('q');
+  if(q){ input.value = q.replace(/^(near|around|at)\s+/i, ''); runSearch(input.value, true); }
+  // Recolor every minute (times move on), refresh suspensions hourly.
+  setInterval(() => { if(!document.hidden) restyleAll(); }, 60e3);
+  setInterval(loadSuspensions, 3600e3);
+  document.addEventListener('visibilitychange', () => { if(!document.hidden) restyleAll(); });
+  window.PKApp = { state, map, addSegments, openSegment, restyleAll };
+})();
+</script>
+</body>
+</html>
